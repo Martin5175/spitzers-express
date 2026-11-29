@@ -21,3 +21,20 @@ export function allocateOldestFirst(amount: number, open: OpenJob[]): { allocati
 }
 
 export const METHODS = ["Zelle", "Cash", "Check", "Card", "Other"] as const;
+
+/**
+ * Re-splits an edited payment. The jobs it already paid are paid first (in the same order),
+ * then the customer's oldest unpaid jobs. `open` balances must not include this payment.
+ */
+export function reallocate(amount: number, keepFirst: string[], open: OpenJob[]): { allocations: { job_id: string; amount: number }[]; leftover: number } {
+  let left = Math.round(amount * 100);
+  const allocations: { job_id: string; amount: number }[] = [];
+  for (const id of keepFirst) {
+    const j = open.find((x) => x.job_id === id);
+    if (!j || left <= 0) continue;
+    const take = Math.min(Math.round(j.balance * 100), left);
+    if (take > 0) { allocations.push({ job_id: id, amount: take / 100 }); left -= take; }
+  }
+  const rest = allocateOldestFirst(left / 100, open.filter((j) => !keepFirst.includes(j.job_id)));
+  return { allocations: [...allocations, ...rest.allocations], leftover: rest.leftover };
+}

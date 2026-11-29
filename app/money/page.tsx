@@ -1,8 +1,9 @@
 "use client";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import Shell, { Sheet, toast } from "@/components/Shell";
 import PaymentSheet from "@/components/PaymentSheet";
+import EditPaymentSheet from "@/components/EditPaymentSheet";
 import ContactPicker from "@/components/ContactPicker";
 import { sb } from "@/lib/supabase-browser";
 import { useContacts } from "@/lib/useContacts";
@@ -12,6 +13,7 @@ import { findMatches, norm } from "@/lib/match";
 
 type Owing = { customer_id: string; balance: number; oldest: string | null };
 type InvoiceDue = { customer_id: string; count: number; total: number };
+type View = "today" | "owe" | "invoices" | "payments";
 
 export default function Money() {
   const { contacts, setContacts, ranked } = useContacts();
@@ -24,6 +26,9 @@ export default function Money() {
   const [payFor, setPayFor] = useState<string | null>(null);
   const [sending, setSending] = useState<string | null>(null);
   const [q, setQ] = useState("");
+  const [view, setView] = useState<View | null>(null); // nothing picked = welcome screen
+  const [editPay, setEditPay] = useState<string | null>(null);
+  const searchBox = useRef<HTMLInputElement>(null);
   const [found, setFound] = useState<any[] | null>(null);
 
   // Search: customers by name or nickname (typos OK), payments also by note or amount
@@ -62,7 +67,7 @@ export default function Money() {
       s.from("stops").select("id, jobs!inner(job_date)").eq("jobs.job_date", t).eq("status", "done"),
       s.from("payments").select("amount, method").eq("received_on", t),
       s.from("job_money").select("customer_id, total").eq("invoice_requested", true).is("invoice_id", null).eq("delivery_status", "delivered").limit(2000),
-      s.from("payments").select("id, customer_id, amount, method, received_on, note").order("created_at", { ascending: false }).limit(15),
+      s.from("payments").select("id, customer_id, amount, method, received_on, note").order("received_on", { ascending: false }).order("created_at", { ascending: false }).limit(50),
     ]);
     const by = new Map<string, Owing>();
     (open.data || []).forEach((r: any) => {
@@ -108,38 +113,108 @@ export default function Money() {
   const payments = found ?? recent;
   const totalOwed = shownOwing.reduce((s, o) => s + o.balance, 0);
 
+  const show = (v: View) => !!query || view === v;
+  const pick = (v: View) => { setQ(""); setView(view === v ? null : v); window.scrollTo(0, 0); };
+  const invoiceTotal = due.reduce((t, d) => t + d.total, 0);
+
+  const payRow = (p: any) => (
+    <button key={p.id} className="list-item" style={{ marginTop: 6 }} onClick={() => setEditPay(p.id)}>
+      <div className="grow">
+        <b>{names[p.customer_id]?.name || "—"}</b>
+        <div className="muted small">{niceDate(p.received_on)}{p.method ? ` · ${p.method}` : ""}{p.note ? ` · ${p.note}` : ""}</div>
+      </div>
+      <b>{money(p.amount)}</b>
+      <span className="muted" aria-hidden>›</span>
+    </button>
+  );
+
   return (
     <Shell title="Money">
       <button className="btn primary block xl" onClick={() => setPickOpen(true)}>💵 Record a payment</button>
 
       <div className="row" style={{ marginTop: 12 }}>
-        <input className="input grow" type="search" placeholder="🔍 Search customer, amount or note…" value={q} onChange={(e) => setQ(e.target.value)} />
+        <input ref={searchBox} className="input grow" type="search" placeholder="🔍 Search customer, amount or note…" value={q} onChange={(e) => setQ(e.target.value)} />
         {q && <button className="btn sm ghost" onClick={() => setQ("")} aria-label="Clear search">✕</button>}
       </div>
+
+      <div className="chips scroll" style={{ marginTop: 12 }}>
+        <button className={"chip" + (view === "today" && !query ? " on" : "")} onClick={() => pick("today")}>📅 Today</button>
+        <button className={"chip" + (view === "owe" && !query ? " on" : "")} onClick={() => pick("owe")}>👥 Who owes{owing.length ? ` · ${owing.length}` : ""}</button>
+        <button className={"chip" + (view === "invoices" && !query ? " on" : "")} onClick={() => pick("invoices")}>📧 Invoices{due.length ? ` · ${due.length}` : ""}</button>
+        <button className={"chip" + (view === "payments" && !query ? " on" : "")} onClick={() => pick("payments")}>🧾 Payments</button>
+      </div>
+
+      {!query && !view && (
+        <>
+          <div className="hero">
+            <h2>Hi! 👋</h2>
+            <p>Here&apos;s your money at a glance. Pick what you want to see.</p>
+            <div className="hero-stats">
+              <div><b>{money(totalOwed)}</b><span>owed to you</span></div>
+              <div><b>{money(day.received)}</b><span>received today</span></div>
+              <div><b>{due.length}</b><span>invoice{due.length === 1 ? "" : "s"} to send</span></div>
+            </div>
+          </div>
+
+          <div className="h2">What you can do</div>
+          <div className="tiles">
+            <button className="tile" onClick={() => setPickOpen(true)}>
+              <span className="ic">💵</span><b>Record a payment</b><span>Money in — split across their jobs by itself</span>
+            </button>
+            <button className="tile" onClick={() => pick("owe")}>
+              {owing.length > 0 && <span className="badge">{owing.length}</span>}
+              <span className="ic">👥</span><b>Who owes money</b><span>{owing.length ? `${owing.length} customer${owing.length > 1 ? "s" : ""} · ${money(totalOwed)}` : "Nobody owes anything 🎉"}</span>
+            </button>
+            <button className="tile" onClick={() => pick("invoices")}>
+              {due.length > 0 && <span className="badge">{due.length}</span>}
+              <span className="ic">📧</span><b>Send invoices</b><span>{due.length ? `${due.length} ready · ${money(invoiceTotal)}` : "None waiting right now"}</span>
+            </button>
+            <button className="tile" onClick={() => pick("payments")}>
+              <span className="ic">🧾</span><b>Payments</b><span>See, fix or cancel a payment</span>
+            </button>
+            <button className="tile" onClick={() => pick("today")}>
+              <span className="ic">📅</span><b>Today</b><span>{money(day.charges)} charged · {money(day.received)} in</span>
+            </button>
+            <button className="tile" onClick={() => { searchBox.current?.focus(); searchBox.current?.scrollIntoView({ block: "center" }); }}>
+              <span className="ic">🔍</span><b>Search</b><span>Find a customer, amount or note</span>
+            </button>
+          </div>
+        </>
+      )}
+
       {query && !shownOwing.length && !shownDue.length && found?.length === 0 && (
         <div className="card center muted" style={{ marginTop: 12 }}>Nothing found for “{query}”</div>
       )}
 
-      {!query && <>
-      <div className="h2">Today</div>
-      <div className="card">
-        <div className="summary">
-          <div><b>{day.delivered}/{day.jobs}</b><span>jobs delivered</span></div>
-          <div><b>{money(day.charges)}</b><span>charged</span></div>
-          <div><b>{money(day.received)}</b><span>received</span></div>
-        </div>
-        {Object.keys(day.byMethod).length > 0 && (
-          <div className="muted small center" style={{ marginTop: 8 }}>
-            {Object.entries(day.byMethod).map(([m, v]) => `${m} ${money(v)}`).join(" · ")}
+      {!query && view === "today" && (
+        <>
+          <div className="h2">Today</div>
+          <div className="card">
+            <div className="summary">
+              <div><b>{day.delivered}/{day.jobs}</b><span>jobs delivered</span></div>
+              <div><b>{money(day.charges)}</b><span>charged</span></div>
+              <div><b>{money(day.received)}</b><span>received</span></div>
+            </div>
+            {Object.keys(day.byMethod).length > 0 && (
+              <div className="muted small center" style={{ marginTop: 8 }}>
+                {Object.entries(day.byMethod).map(([m, v]) => `${m} ${money(v)}`).join(" · ")}
+              </div>
+            )}
+            <div className="muted small center" style={{ marginTop: 4 }}>{day.stops} stops finished today</div>
           </div>
-        )}
-        <div className="muted small center" style={{ marginTop: 4 }}>{day.stops} stops finished today</div>
-      </div>
-      </>}
+          {recent.filter((p) => p.received_on === todayISO()).length > 0 && (
+            <>
+              <div className="h2">Paid today</div>
+              {recent.filter((p) => p.received_on === todayISO()).map(payRow)}
+            </>
+          )}
+        </>
+      )}
 
-      {shownDue.length > 0 && (
+      {show("invoices") && (shownDue.length > 0 || !query) && (
         <>
           <div className="h2">Invoices to send</div>
+          {!query && due.length === 0 && <div className="card center muted">No invoices waiting 👍</div>}
           {shownDue.map((d) => {
             const c = names[d.customer_id];
             const email = c?.invoice_email || c?.email;
@@ -157,31 +232,29 @@ export default function Money() {
         </>
       )}
 
-      {(!query || shownOwing.length > 0) && <div className="h2">Who owes money · {money(totalOwed)}</div>}
-      {!query && owing.length === 0 && <div className="card center">Nobody owes anything 🎉</div>}
-      {shownOwing.map((o) => (
-        <div key={o.customer_id} className="list-item">
-          <Link href={`/customers/${o.customer_id}`} className="grow">
-            <div style={{ fontWeight: 800 }}>{names[o.customer_id]?.name || "?"}</div>
-            {o.oldest && <div className="muted small">since {niceDate(o.oldest)}</div>}
-          </Link>
-          <b style={{ color: "var(--red)", fontSize: 20 }}>{money(o.balance)}</b>
-          <button className="btn sm" onClick={() => setPayFor(o.customer_id)}>Paid</button>
-        </div>
-      ))}
-
-      {payments.length > 0 && (
+      {show("owe") && (shownOwing.length > 0 || !query) && (
         <>
-          <div className="h2">{query ? `Payments · ${money(payments.reduce((t: number, p: any) => t + Number(p.amount), 0))}` : "Recent payments"}</div>
-          {payments.map((p) => (
-            <div key={p.id} className="row card" style={{ marginTop: 6, padding: 10 }}>
-              <div className="grow">
-                <b>{names[p.customer_id]?.name || "—"}</b>
-                <div className="muted small">{niceDate(p.received_on)}{p.method ? ` · ${p.method}` : ""}{p.note ? ` · ${p.note}` : ""}</div>
-              </div>
-              <b>{money(p.amount)}</b>
+          <div className="h2">Who owes money · {money(totalOwed)}</div>
+          {!query && owing.length === 0 && <div className="card center">Nobody owes anything 🎉</div>}
+          {shownOwing.map((o) => (
+            <div key={o.customer_id} className="list-item">
+              <Link href={`/customers/${o.customer_id}`} className="grow">
+                <div style={{ fontWeight: 800 }}>{names[o.customer_id]?.name || "?"}</div>
+                {o.oldest && <div className="muted small">since {niceDate(o.oldest)}</div>}
+              </Link>
+              <b style={{ color: "var(--red)", fontSize: 20 }}>{money(o.balance)}</b>
+              <button className="btn sm" onClick={() => setPayFor(o.customer_id)}>Paid</button>
             </div>
           ))}
+        </>
+      )}
+
+      {show("payments") && (payments.length > 0 || !query) && (
+        <>
+          <div className="h2">{query ? `Payments · ${money(payments.reduce((t: number, p: any) => t + Number(p.amount), 0))}` : "Payments"}</div>
+          {!query && <div className="muted small" style={{ marginTop: -4, marginBottom: 6 }}>Tap a payment to change or cancel it. Search to find older ones.</div>}
+          {!query && recent.length === 0 && <div className="card center muted">No payments yet</div>}
+          {payments.map(payRow)}
         </>
       )}
 
@@ -192,6 +265,7 @@ export default function Money() {
           onCreated={(c) => setContacts((cs) => [...cs, c])} placeholder="Search customer…" />
       </Sheet>
       <PaymentSheet open={!!payFor} onClose={() => setPayFor(null)} onSaved={load} customerId={payFor} customerName={payFor ? names[payFor]?.name || "" : ""} />
+      <EditPaymentSheet paymentId={editPay} onClose={() => setEditPay(null)} onSaved={load} />
     </Shell>
   );
 }
