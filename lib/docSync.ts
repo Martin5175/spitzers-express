@@ -1,7 +1,7 @@
 // Server only: brings new jobs in from a customer's Google Doc, and crosses them out when delivered.
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { getDoc, setStrike } from "./google";
-import { keyLines, lineSimilarity, locateLine, paragraphsFromDoc, type KeyedPara } from "./docLines";
+import { readSource, strikeParas } from "./google";
+import { keyLines, lineSimilarity, locateLine, sourceKind, type KeyedPara } from "./docLines";
 import { extractJobs, todayNY } from "./extract";
 import { buildDraft } from "./draftFromExtract";
 import { customerHistoryWith, saveDraftWith } from "./jobs-core";
@@ -14,8 +14,8 @@ export type CheckResult = { source_id: string; customer: string; added: number; 
 
 /** Links a customer's doc. "new" ignores everything already in it; "open" also brings in lines that aren't crossed out. */
 export async function connectDoc(s: SupabaseClient, customerId: string, docId: string, mode: "new" | "open") {
-  const doc = await getDoc(docId);
-  const paras = keyLines(paragraphsFromDoc(doc));
+  const doc = await readSource(docId);
+  const paras = keyLines(doc.paras);
   const { data: src, error } = await s.from("doc_sources").upsert(
     { customer_id: customerId, doc_id: docId, title: doc.title || null, enabled: true, last_error: null, pending: null, last_revision: null },
     { onConflict: "customer_id,doc_id" }
@@ -28,7 +28,7 @@ export async function connectDoc(s: SupabaseClient, customerId: string, docId: s
       { onConflict: "source_id,line_key", ignoreDuplicates: true }
     );
   }
-  return { id: src.id as string, title: (doc.title as string) || "Google Doc", lines: paras.length, waiting: paras.length - baseline.length };
+  return { id: src.id as string, title: doc.title, lines: paras.length, waiting: paras.length - baseline.length };
 }
 
 /** Checks every linked doc for new lines and turns them into jobs. */
@@ -54,12 +54,13 @@ export async function checkDocs(s: SupabaseClient, opts: { force?: boolean; cust
 
 async function checkOne(s: SupabaseClient, src: any, customer: string, force: boolean): Promise<{ added: number; waiting?: boolean }> {
   const now = new Date().toISOString();
-  const doc = await getDoc(src.doc_id);
-  if (!force && doc.revisionId && doc.revisionId === src.last_revision && !src.pending) {
+  const doc = await readSource(src.doc_id);
+  const kind = sourceKind(src.doc_id);
+  if (!force && doc.revision && doc.revision === src.last_revision && !src.pending) {
     await s.from("doc_sources").update({ last_checked_at: now, last_error: null }).eq("id", src.id);
     return { added: 0 };
   }
-  const paras = keyLines(paragraphsFromDoc(doc));
+  const paras = keyLines(doc.paras);
   const { data: seenRows } = await s.from("doc_lines").select("id, line_key, text, job_id, created_at").eq("source_id", src.id).limit(20000);
   const seen = new Map((seenRows || []).map((r: any) => [r.line_key, r]));
 
@@ -70,7 +71,7 @@ async function checkOne(s: SupabaseClient, src: any, customer: string, force: bo
   const fresh = paras.filter((p) => !p.struck && !seen.has(p.key));
   const base = { title: doc.title || src.title, last_checked_at: now, last_error: null };
   if (!fresh.length) {
-    await s.from("doc_sources").update({ ...base, last_revision: doc.revisionId || null, pending: null }).eq("id", src.id);
+    await s.from("doc_sources").update({ ...base, last_revision: doc.revision, pending: null }).eq("id", src.id);
     return { added: 0 };
   }
 
@@ -104,13 +105,13 @@ async function checkOne(s: SupabaseClient, src: any, customer: string, force: bo
         if (j && j.delivery_status !== "cancelled") {
           edited.push(p);
           await s.from("doc_lines").update({ job_id: was.g.job_id }).eq("source_id", src.id).eq("line_key", p.key);
-          await s.from("review_flags").insert({ kind: "gdoc", job_id: was.g.job_id, message: `${customer} changed a line in their Google Doc. It now says: “${p.text.slice(0, 300)}”. Check the job.` });
+          await s.from("review_flags").insert({ kind: "gdoc", job_id: was.g.job_id, message: `${customer} changed a line in their ${kind}. It now says: “${p.text.slice(0, 300)}”. Check the job.` });
         }
       }
     }
     todo = todo.filter((p) => !edited.includes(p));
     if (!todo.length) {
-      await s.from("doc_sources").update({ ...base, last_revision: doc.revisionId || null, pending: null }).eq("id", src.id);
+      await s.from("doc_sources").update({ ...base, last_revision: doc.revision, pending: null }).eq("id", src.id);
       return { added: 0 };
     }
 
@@ -121,8 +122,8 @@ async function checkOne(s: SupabaseClient, src: any, customer: string, force: bo
     const num = new Map<string, number>();
     const lines: string[] = [];
     paras.slice(Math.max(0, firstIdx - 15), lastIdx + 1).forEach((p) => {
-      if (todoKeys.has(p.key)) { num.set(p.key, num.size + 1); lines.push(`[N${num.size}] ${p.text}`); }
-      else lines.push(`OLD: ${p.text}`);
+      if (todoKeys.has(p.key)) { num.set(p.key, num.size + 1); lines.push(`[N${num.size}] ${p.ai || p.text}`); }
+      else lines.push(`OLD: ${p.ai || p.text}`);
     });
     const byNum = new Map([...num].map(([k, n]) => [n, todo.find((p) => p.key === k)!]));
 
@@ -137,14 +138,14 @@ async function checkOne(s: SupabaseClient, src: any, customer: string, force: bo
       const from = (x.lines || []).map((n) => byNum.get(Number(n))).filter(Boolean) as KeyedPara[];
       if (!from.length) continue; // the AI pointed at OLD lines only: ignore
       const d = await buildDraft(x, (contacts || []) as Contact[], (addrs || []) as Address[], (id) => customerHistoryWith(s, id), { source: "gdoc", today, customerId: src.customer_id });
-      d.notes = [`From Google Doc: ${from.map((p) => p.text).join(" / ")}`, d.notes].filter(Boolean).join("\n");
+      d.notes = [`From ${kind}: ${from.map((p) => p.ai || p.text).join(" / ")}`, d.notes].filter(Boolean).join("\n");
       const jobId = await saveDraftWith(s, d);
       added++;
       await s.from("doc_lines").update({ job_id: jobId }).eq("source_id", src.id).in("line_key", from.map((p) => p.key));
       const flags = (d.flags || []).filter((f) => !/^No pickup was given/.test(f));
-      if (flags.length) await s.from("review_flags").insert({ kind: "gdoc", job_id: jobId, message: `New job from ${customer}'s Google Doc: ${flags.join(" ")}` });
+      if (flags.length) await s.from("review_flags").insert({ kind: "gdoc", job_id: jobId, message: `New job from ${customer}'s ${kind}: ${flags.join(" ")}` });
     }
-    await s.from("doc_sources").update({ ...base, last_revision: doc.revisionId || null, pending: null }).eq("id", src.id);
+    await s.from("doc_sources").update({ ...base, last_revision: doc.revision, pending: null }).eq("id", src.id);
     return { added };
   } catch (e) {
     // Let the next check try these lines again
@@ -164,24 +165,25 @@ export async function syncStrike(s: SupabaseClient, jobId: string): Promise<{ ok
   lines.forEach((l: any) => bySource.set(l.doc_sources.doc_id, [...(bySource.get(l.doc_sources.doc_id) || []), l]));
   let changed = 0, missing = 0;
   for (const [docId, list] of bySource) {
-    const paras = keyLines(paragraphsFromDoc(await getDoc(docId)));
-    const ranges: { start: number; end: number }[] = [];
+    const paras = keyLines((await readSource(docId)).paras);
+    const ranges: KeyedPara[] = [];
     const ids: string[] = [];
     for (const l of list) {
       const p = locateLine(paras, l);
       if (!p) { if (on) missing++; continue; }
       if (p.struck === on) { ids.push(l.id); continue; }
-      ranges.push({ start: p.start, end: p.end });
+      ranges.push(p);
       ids.push(l.id);
     }
-    await setStrike(docId, ranges, on);
+    await strikeParas(docId, ranges, on);
     changed += ranges.length;
     if (ids.length) await s.from("doc_lines").update({ struck: on }).in("id", ids);
   }
   if (missing && on) {
-    await s.from("review_flags").insert({ kind: "gdoc", job_id: jobId, message: "Delivered, but the line in the Google Doc was changed or removed, so it couldn't be crossed out. Cross it out by hand." });
-    return { ok: false, message: "⚠️ Couldn't find the line in the Google Doc to cross out" };
+    await s.from("review_flags").insert({ kind: "gdoc", job_id: jobId, message: "Delivered, but its line in the customer's Google Doc/Sheet was changed or removed, so it couldn't be crossed out. Cross it out by hand." });
+    return { ok: false, message: "⚠️ Couldn't find the line in the Google Doc/Sheet to cross out" };
   }
   if (!changed) return { ok: true, message: null };
-  return { ok: true, message: on ? "Crossed out in the Google Doc ✓" : "Un-crossed in the Google Doc" };
+  const where = sourceKind([...bySource.keys()][0]);
+  return { ok: true, message: on ? `Crossed out in the ${where} ✓` : `Un-crossed in the ${where}` };
 }

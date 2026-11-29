@@ -35,7 +35,7 @@ export async function transcribe(audio: Blob, filename = "memo.webm"): Promise<s
 /**
  * Reads delivery jobs out of text.
  * kind "memo": the driver's own voice memo or a message he pasted / forwarded (from WhatsApp etc.).
- * kind "doc":  new lines of one customer's Google Doc. Lines are numbered; each job says which lines it came from.
+ * kind "doc":  new lines of one customer's Google Doc or rows of their Google Sheet. Lines are numbered; each job says which lines it came from.
  */
 export async function extractJobs(s: SupabaseClient, text: string, opts: { kind: "memo" | "doc"; customerName?: string; context?: string } = { kind: "memo" }): Promise<Extracted[]> {
   const key = process.env.OPENAI_API_KEY;
@@ -46,7 +46,7 @@ export async function extractJobs(s: SupabaseClient, text: string, opts: { kind:
   const weekday = new Date().toLocaleDateString("en-US", { weekday: "long", timeZone: "America/New_York" });
 
   const intro = opts.kind === "doc"
-    ? `You read new lines a customer named "${opts.customerName}" wrote in a shared Google Doc for their courier. Each line is numbered like [N3]. Lines can be delivery requests, date headings, or other notes. A request can span several lines. The customer "${opts.customerName}" is the one ordering and paying for every job, so set "customer" to "${opts.customerName}". Usually the customer only says where to deliver; then give only the drop-off stop (the app adds the usual pickup). Return a job only for real delivery requests, and in "lines" list the numbers of every line that belongs to it (headings and chit-chat are not jobs). Lines marked OLD are already handled and are only there so you know the date headings; never make jobs from them.`
+    ? `You read new lines a customer named "${opts.customerName}" wrote in a shared Google Doc or Google Sheet for their courier. Each line (a paragraph, or a sheet row shown as "Column: value | Column: value") is numbered like [N3]. Lines can be delivery requests, date headings, column headings, or other notes. A request can span several lines. The customer "${opts.customerName}" is the one ordering and paying for every job, so set "customer" to "${opts.customerName}". Usually the customer only says where to deliver; then give only the drop-off stop (the app adds the usual pickup). Return a job only for real delivery requests, and in "lines" list the numbers of every line that belongs to it (headings and chit-chat are not jobs). Lines marked OLD are already handled and are only there so you know the date headings; never make jobs from them.`
     : `You turn a courier's voice memo, or a message he pasted or forwarded (often from WhatsApp, sometimes several messages with names and times), into delivery jobs. In a forwarded chat, the person writing is usually the customer ordering.`;
 
   const sys = `${intro} The courier works around Monroe, Monsey and Brooklyn (Williamsburg, Borough Park). Today is ${weekday} ${today}.

@@ -1,6 +1,7 @@
 // Server only: Google Docs access with a service account (a robot Google account).
 // The customer's doc is shared with the service account's email as an Editor.
 import { createSign } from "node:crypto";
+import { isSheet, paragraphsFromDoc, rowsFromSheet, sourceKind, type DocPara } from "./docLines";
 
 type ServiceAccount = { client_email: string; private_key: string };
 
@@ -30,7 +31,7 @@ async function token(): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString("base64url");
   const unsigned = `${b64({ alg: "RS256", typ: "JWT" })}.${b64({
-    iss: a.client_email, scope: "https://www.googleapis.com/auth/documents",
+    iss: a.client_email, scope: "https://www.googleapis.com/auth/documents https://www.googleapis.com/auth/spreadsheets",
     aud: "https://oauth2.googleapis.com/token", iat: now, exp: now + 3600,
   })}`;
   const sig = createSign("RSA-SHA256").update(unsigned).sign(a.private_key).toString("base64url");
@@ -45,9 +46,14 @@ async function token(): Promise<string> {
   return cached.token;
 }
 
-async function explain(r: Response): Promise<string> {
+async function explain(r: Response, what = "doc"): Promise<string> {
   const who = robotEmail();
-  if (r.status === 403 || r.status === 404) return `The app can't open this doc. Share it with ${who} as an Editor.`;
+  if (r.status === 403 || r.status === 404) {
+    let detail = "";
+    try { detail = (await r.clone().json()).error?.message || ""; } catch {}
+    if (/has not been used|is disabled/i.test(detail)) return `Turn on the Google ${what === "sheet" ? "Sheets" : "Docs"} API in Google Cloud (APIs & Services → Library).`;
+    return `The app can't open this ${what}. Share it with ${who} as an Editor.`;
+  }
   try { return (await r.json()).error?.message || `Google error ${r.status}`; } catch { return `Google error ${r.status}`; }
 }
 
@@ -69,4 +75,40 @@ export async function setStrike(docId: string, ranges: { start: number; end: num
     body: JSON.stringify({ requests }),
   });
   if (!r.ok) throw new Error(await explain(r));
+}
+
+async function getSheet(id: string): Promise<any> {
+  const fields = "properties.title,sheets(properties(sheetId,title,hidden),data(rowData(values(formattedValue,effectiveFormat.textFormat.strikethrough,userEnteredFormat.textFormat.strikethrough))))";
+  const r = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(id)}?includeGridData=true&fields=${encodeURIComponent(fields)}`, { headers: { Authorization: `Bearer ${await token()}` } });
+  if (!r.ok) throw new Error(await explain(r, "sheet"));
+  return r.json();
+}
+
+/** Reads a linked Google Doc or Google Sheet ("sheet:<id>") as lines. */
+export async function readSource(id: string): Promise<{ title: string; revision: string | null; paras: DocPara[] }> {
+  if (isSheet(id)) {
+    const book = await getSheet(id.slice(6));
+    return { title: book.properties?.title || sourceKind(id), revision: null, paras: rowsFromSheet(book) };
+  }
+  const doc = await getDoc(id);
+  return { title: doc.title || sourceKind(id), revision: doc.revisionId || null, paras: paragraphsFromDoc(doc) };
+}
+
+/** Crosses out (or un-crosses) these lines: doc text, or whole sheet rows. */
+export async function strikeParas(id: string, paras: DocPara[], on: boolean): Promise<void> {
+  if (!paras.length) return;
+  if (!isSheet(id)) return setStrike(id, paras.map((p) => ({ start: p.start, end: p.end })), on);
+  const requests = paras.filter((p) => p.sheet).map((p) => ({
+    repeatCell: {
+      range: { sheetId: p.sheet!.sheetId, startRowIndex: p.sheet!.row, endRowIndex: p.sheet!.row + 1, startColumnIndex: 0, endColumnIndex: p.sheet!.cols },
+      cell: { userEnteredFormat: { textFormat: { strikethrough: on } } },
+      fields: "userEnteredFormat.textFormat.strikethrough",
+    },
+  }));
+  const r = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(id.slice(6))}:batchUpdate`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${await token()}`, "content-type": "application/json" },
+    body: JSON.stringify({ requests }),
+  });
+  if (!r.ok) throw new Error(await explain(r, "sheet"));
 }

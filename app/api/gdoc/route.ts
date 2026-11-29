@@ -29,12 +29,12 @@ export async function POST(req: Request) {
   if (!auth) return NextResponse.json({ ok: false, message: "Not signed in" }, { status: 401 });
   const { customerId, url, mode } = await req.json();
   const docId = docIdFromUrl(url || "");
-  if (!customerId || !docId) return NextResponse.json({ ok: false, message: "That doesn't look like a Google Docs link." }, { status: 400 });
+  if (!customerId || !docId) return NextResponse.json({ ok: false, message: "That doesn't look like a Google Docs or Google Sheets link." }, { status: 400 });
   try {
     const r = await connectDoc(auth.supabase, customerId, docId, mode === "open" ? "open" : "new");
     return NextResponse.json({
       ok: true,
-      message: mode === "open" && r.waiting ? `Linked “${r.title}”. ${r.waiting} line(s) not crossed out will be read now.` : `Linked “${r.title}”. New lines will become jobs.`,
+      message: mode === "open" && r.waiting ? `Linked “${r.title}”. ${r.waiting} line(s) not crossed out will be read now.` : `Linked “${r.title}”. New lines (or rows) will become jobs.`,
     });
   } catch (e: any) {
     return NextResponse.json({ ok: false, message: e.message || "Couldn't open the doc." });

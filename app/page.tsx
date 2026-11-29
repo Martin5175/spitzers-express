@@ -50,7 +50,7 @@ function Today() {
         const r = await (await fetch("/api/gdoc/check", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).json();
         if (!stop && r.added) {
           const who = [...new Set((r.results || []).filter((x: any) => x.added).map((x: any) => x.customer))].join(", ");
-          toast(`📄 ${r.added} new job${r.added > 1 ? "s" : ""} from ${who}'s Google Doc`);
+          toast(`📄 ${r.added} new job${r.added > 1 ? "s" : ""} from ${who}'s Google Doc/Sheet`);
           load();
         }
       } catch {}

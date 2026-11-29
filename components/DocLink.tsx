@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "./Shell";
+import { sourceKind, sourceUrl } from "@/lib/docLines";
 
 type Source = { id: string; doc_id: string; title: string | null; last_checked_at: string | null; last_error: string | null };
 
@@ -42,7 +43,7 @@ export default function DocLink({ customerId, customerName, onJobs }: { customer
     load();
   }
   async function unlink(src: Source) {
-    if (!confirm("Stop reading this doc? Jobs already added stay.")) return;
+    if (!confirm("Stop reading it? Jobs already added stay.")) return;
     await fetch("/api/gdoc", { method: "DELETE", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: src.id }) });
     load();
   }
@@ -52,42 +53,42 @@ export default function DocLink({ customerId, customerName, onJobs }: { customer
 
   return (
     <>
-      <div className="h2">Jobs from a Google Doc</div>
+      <div className="h2">Jobs from a Google Doc or Sheet</div>
       {src ? (
         <div className="card">
           <div className="row">
-            <div className="grow"><b>📄 {src.title || "Google Doc"}</b><div className="muted small">Last checked {ago(src.last_checked_at)}</div></div>
-            <a className="btn sm" href={`https://docs.google.com/document/d/${src.doc_id}/edit`} target="_blank" rel="noreferrer">Open</a>
+            <div className="grow"><b>📄 {src.title || sourceKind(src.doc_id)}</b><div className="muted small">Last checked {ago(src.last_checked_at)}</div></div>
+            <a className="btn sm" href={sourceUrl(src.doc_id)} target="_blank" rel="noreferrer">Open</a>
           </div>
           {src.last_error && <div className="note bad small" style={{ marginTop: 8 }}>{src.last_error}</div>}
           <p className="muted small" style={{ marginBottom: 0 }}>
-            New lines in this doc become jobs for {customerName} by themselves. When a job is delivered, its line is crossed out in the doc so the office knows.
+            New {src.doc_id.startsWith("sheet:") ? "rows in this sheet" : "lines in this doc"} become jobs for {customerName} by themselves. When a job is delivered, it&apos;s crossed out there so the office knows.
           </p>
-          <button className="btn block" style={{ marginTop: 10 }} disabled={busy} onClick={check}>{busy ? "Checking…" : "🔄 Check the doc now"}</button>
-          <button className="link" onClick={() => unlink(src)}>Stop reading this doc</button>
+          <button className="btn block" style={{ marginTop: 10 }} disabled={busy} onClick={check}>{busy ? "Checking…" : "🔄 Check it now"}</button>
+          <button className="link" onClick={() => unlink(src)}>Stop reading it</button>
         </div>
       ) : !open ? (
-        <button className="btn ghost block" onClick={() => setOpen(true)}>📄 {customerName} sends jobs in a Google Doc…</button>
+        <button className="btn ghost block" onClick={() => setOpen(true)}>📄 {customerName} sends jobs in a Google Doc or Sheet…</button>
       ) : (
         <div className="card">
           {info.needsUpdate && <div className="note warn small" style={{ marginBottom: 8 }}>First run supabase/update-3-doc-whatsapp-route.sql in Supabase → SQL Editor.</div>}
           {!info.robot ? (
-            <div className="note warn small">Google Doc reading isn&apos;t set up yet. See “Google Doc jobs” in SETUP.md (step 9).</div>
+            <div className="note warn small">Google Doc/Sheet reading isn&apos;t set up yet. See “Google Doc jobs” in SETUP.md (step 9).</div>
           ) : (
             <>
               {!info.aiReady && <div className="note warn small" style={{ marginBottom: 8 }}>Reading jobs needs the OpenAI key (same as voice memos).</div>}
-              <div className="small"><b>1.</b> Open the doc, tap <b>Share</b>, and add this email as an <b>Editor</b>:</div>
+              <div className="small"><b>1.</b> Open the doc or sheet, tap <b>Share</b>, and add this email as an <b>Editor</b>:</div>
               <div className="row" style={{ marginTop: 6 }}>
                 <code className="grow small" style={{ wordBreak: "break-all" }}>{info.robot}</code>
                 <button className="btn sm" onClick={() => { navigator.clipboard?.writeText(info.robot!); toast("Copied"); }}>Copy</button>
               </div>
-              <div className="small" style={{ marginTop: 12 }}><b>2.</b> Paste the doc&apos;s link:</div>
-              <input className="input" style={{ marginTop: 6 }} placeholder="https://docs.google.com/document/d/…" value={url} onChange={(e) => setUrl(e.target.value)} />
+              <div className="small" style={{ marginTop: 12 }}><b>2.</b> Paste its link:</div>
+              <input className="input" style={{ marginTop: 6 }} placeholder="https://docs.google.com/spreadsheets/d/…  or  /document/d/…" value={url} onChange={(e) => setUrl(e.target.value)} />
               <div className="chips" style={{ marginTop: 10 }}>
-                <button className={"chip" + (mode === "new" ? " on" : "")} onClick={() => setMode("new")}>Only new lines from now</button>
-                <button className={"chip" + (mode === "open" ? " on" : "")} onClick={() => setMode("open")}>Also lines not crossed out yet</button>
+                <button className={"chip" + (mode === "new" ? " on" : "")} onClick={() => setMode("new")}>Only new lines/rows from now</button>
+                <button className={"chip" + (mode === "open" ? " on" : "")} onClick={() => setMode("open")}>Also ones not crossed out yet</button>
               </div>
-              <button className="btn primary block" style={{ marginTop: 10 }} disabled={busy || !url.trim()} onClick={link}>{busy ? "Opening the doc…" : "Link doc"}</button>
+              <button className="btn primary block" style={{ marginTop: 10 }} disabled={busy || !url.trim()} onClick={link}>{busy ? "Opening it…" : "Link"}</button>
             </>
           )}
           <button className="link" onClick={() => setOpen(false)}>Cancel</button>
