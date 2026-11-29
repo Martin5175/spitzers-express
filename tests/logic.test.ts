@@ -135,3 +135,76 @@ test("excel export layout", () => {
   assert.deepEqual(nov[3], ["", "All in one appliances", "1 Lemberg", "Williamsburg / BP", "2 stops", 60, "", "unpaid, please send a invoice"]);
   assert.equal(nov[nov.length - 1][5], 95);
 });
+
+// ---------- Update 3 ----------
+import { bestOrder, pathCost } from "../lib/route.ts";
+import { docIdFromUrl, keyLines, lineSimilarity, locateLine, paragraphsFromDoc } from "../lib/docLines.ts";
+import { withoutPhoto } from "../lib/photoMessage.ts";
+import { AREAS } from "../lib/areas.ts";
+
+test("Brooklyn: Borough Park comes before Williamsburg", () => {
+  assert.ok(AREAS.indexOf("Borough Park") < AREAS.indexOf("Williamsburg"));
+});
+
+// stops on a line: positions 0 (driver), then stops at 5, 1, 9, 3
+function lineCost(pos: number[]) {
+  return pos.map((a) => pos.map((b) => Math.abs(a - b)));
+}
+
+test("route: closest first from where the driver is", () => {
+  const order = bestOrder(lineCost([0, 5, 1, 9, 3]));
+  assert.deepEqual(order, [2, 4, 1, 3]); // 1 → 3 → 5 → 9
+});
+
+test("route: drop-off never before its pickup", () => {
+  // stop 1 is a pickup at 9, stop 2 its drop-off at 1: must go to 9 first even though 1 is closer
+  const cost = lineCost([0, 9, 1, 5]);
+  const order = bestOrder(cost, [[], [], [1], []]);
+  assert.ok(order.indexOf(1) < order.indexOf(2));
+});
+
+test("route: big lists (heuristic) are still sensible", () => {
+  const pos = [0, ...Array.from({ length: 20 }, (_, i) => ((i * 7) % 20) + 1)];
+  const order = bestOrder(lineCost(pos));
+  assert.equal(order.length, 20);
+  assert.equal(new Set(order).size, 20);
+  assert.equal(pathCost(lineCost(pos), order), 20); // straight out along the line
+});
+
+test("google doc link to id", () => {
+  assert.equal(docIdFromUrl("https://docs.google.com/document/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789/edit?usp=sharing"), "1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789");
+  assert.equal(docIdFromUrl("https://docs.google.com/document/u/0/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789/edit"), "1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789");
+  assert.equal(docIdFromUrl("hello"), null);
+});
+
+function para(start: number, text: string, strike = false) {
+  return { startIndex: start, endIndex: start + text.length + 1, paragraph: { elements: [{ startIndex: start, endIndex: start + text.length + 1, textRun: { content: text + "\n", textStyle: strike ? { strikethrough: true } : {} } }] } };
+}
+
+test("google doc lines", () => {
+  const doc = { body: { content: [
+    para(1, "Monday 12/1"),
+    para(13, "52 Bakertown rd 3 boxes", true),
+    para(37, ""),
+    para(38, "4014 18th Ave"),
+    { table: { tableRows: [{ tableCells: [{ content: [para(60, "4014 18th Ave")] }] }] } },
+  ] } };
+  const lines = keyLines(paragraphsFromDoc(doc));
+  assert.equal(lines.length, 4);
+  assert.equal(lines[1].struck, true);
+  assert.equal(lines[2].key, "4014 18th ave#1");
+  assert.equal(lines[3].key, "4014 18th ave#2");
+  // the line break itself is not crossed out
+  assert.equal(lines[2].end - lines[2].start, "4014 18th Ave".length);
+  assert.equal(locateLine(lines, { line_key: "4014 18th ave#2", text: "4014 18th Ave" })!.start, 60);
+  assert.ok(lineSimilarity("Deliver 3 boxes to 4014 18th Ave", "Deliver 4 boxes to 4014 18th Ave apt 2") >= 0.5);
+  assert.ok(lineSimilarity("Deliver 3 boxes to 4014 18th Ave", "Pick up cake 25 Main St Monsey") < 0.5);
+});
+
+test("text without photo drops 'Photo attached'", () => {
+  const t = fillMessage(DEFAULT_PHOTO_MESSAGE, { customer: "Gemsli", address: "52 Bakertown Rd", time: "2:15 PM", business: "Spitzer's Express", phone: "845-781-6392" });
+  const w = withoutPhoto(t);
+  assert.ok(!/photo/i.test(w));
+  assert.ok(w.includes("completed at 2:15 PM. Thank you!"));
+  assert.equal(withoutPhoto("Delivered! See photo attached. Thanks"), "Delivered! Thanks");
+});

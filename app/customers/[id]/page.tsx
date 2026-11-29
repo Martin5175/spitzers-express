@@ -5,6 +5,7 @@ import { useParams, useRouter } from "next/navigation";
 import Shell, { Sheet, toast } from "@/components/Shell";
 import PaymentSheet from "@/components/PaymentSheet";
 import ContactPicker from "@/components/ContactPicker";
+import DocLink from "@/components/DocLink";
 import { sb } from "@/lib/supabase-browser";
 import { customerHistory, loadContacts, loadJobs, openJobsFor, loadAddresses } from "@/lib/data";
 import type { Address, Contact, JobFull } from "@/lib/types";
@@ -154,6 +155,8 @@ export default function CustomerPage() {
           {msgChanged && <button className="btn primary block" style={{ marginTop: 8 }} onClick={() => save()}>Save message</button>}
         </label>
       )}
+
+      <DocLink customerId={id} customerName={c.name} onJobs={load} />
 
       <div className="h2">Invoices</div>
       <div className="card">

@@ -2,7 +2,8 @@ import { mapsHint } from "./areas.ts";
 
 export const MAX_STOPS_PER_LINK = 10; // Google Maps allows 9 waypoints + destination
 
-function full(addr: string, area: string | null | undefined) {
+/** Address with the town added when it's missing, so Google finds the right place. */
+export function full(addr: string, area: string | null | undefined) {
   const a = addr.trim();
   if (/\b(ny|nj|new york|new jersey|\d{5})\b/i.test(a)) return a;
   return `${a}, ${mapsHint(area)}`;
