@@ -126,11 +126,11 @@ Nothing to set up. When he taps **✓ Delivered**, he picks:
 - **💬 Send text without photo**: the same message goes out, minus "Photo attached".
 - **Delivered, don't send a text**.
 
-### Google Doc jobs (one customer writes jobs in a Google Doc)
-The app checks the doc for new lines and makes them into jobs for that customer. When a job is delivered, its line is crossed out in the doc so the office can text their own customer.
+### Google Doc / Google Sheet jobs (one customer writes jobs in a shared doc or sheet)
+The app checks the doc or sheet for new lines (in a sheet, each row is one line) and makes them into jobs for that customer. When a job is delivered, its line or row is crossed out so the office can text their own customer. Everything below works the same for a Sheet: share the sheet instead of a doc and paste its link.
 
 1. Go to **console.cloud.google.com**. Create a project (or use the one from address suggestions).
-2. Open **APIs & Services → Library**, search **Google Docs API**, and click **Enable**.
+2. Open **APIs & Services → Library**, and **Enable** both **Google Docs API** and **Google Sheets API**.
 3. Open **IAM & Admin → Service Accounts → Create service account**. Name it `spitzers-docs`, click **Done** (no roles needed).
 4. Click the new account → **Keys → Add key → Create new key → JSON**. A file downloads.
 5. In Vercel, add `GOOGLE_SERVICE_ACCOUNT_JSON` and paste the **whole contents** of that file. Redeploy.

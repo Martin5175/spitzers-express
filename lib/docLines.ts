@@ -1,11 +1,18 @@
 // Reading a customer's Google Doc line by line. Pure functions (no network) so they can be tested.
 
-export type DocPara = { text: string; start: number; end: number; struck: boolean };
+// A "line" is a paragraph of a Google Doc, or a row of a Google Sheet.
+export type DocPara = {
+  text: string; start: number; end: number; struck: boolean;
+  sheet?: { sheetId: number; row: number; cols: number }; // Google Sheet row (0-based) to cross out
+  ai?: string; // what the AI reads (Sheet rows get their column names)
+};
 export type KeyedPara = DocPara & { key: string };
 
-/** Doc id from a Google Docs link (or the id itself). */
+/** Saved id from a Google Docs or Google Sheets link. Sheets are saved as "sheet:<id>". */
 export function docIdFromUrl(url: string): string | null {
   const t = url.trim();
+  const sheet = t.match(/\/spreadsheets\/(?:u\/\d+\/)?d\/([a-zA-Z0-9_-]{20,})/);
+  if (sheet) return `sheet:${sheet[1]}`;
   const m = t.match(/\/document\/(?:u\/\d+\/)?d\/([a-zA-Z0-9_-]{20,})/) || t.match(/[?&]id=([a-zA-Z0-9_-]{20,})/);
   if (m) return m[1];
   return /^[a-zA-Z0-9_-]{25,}$/.test(t) ? t : null;
@@ -70,4 +77,40 @@ export function locateLine(paras: KeyedPara[], line: { line_key: string; text: s
   if (exact) return exact;
   const n = normLine(line.text);
   return paras.find((p) => normLine(p.text) === n) || null;
+}
+
+export function isSheet(id: string) {
+  return id.startsWith("sheet:");
+}
+export function sourceUrl(id: string) {
+  return isSheet(id) ? `https://docs.google.com/spreadsheets/d/${id.slice(6)}/edit` : `https://docs.google.com/document/d/${id}/edit`;
+}
+export function sourceKind(id: string) {
+  return isSheet(id) ? "Google Sheet" : "Google Doc";
+}
+
+/** Every non-empty row of every visible tab of a Google Sheets API spreadsheet (fetched with grid data). */
+export function rowsFromSheet(book: any): DocPara[] {
+  const out: DocPara[] = [];
+  const tabs = (book?.sheets || []).filter((t: any) => !t.properties?.hidden);
+  for (const tab of tabs) {
+    const sheetId = tab.properties?.sheetId ?? 0;
+    const name = tab.properties?.title || "";
+    const rows: any[] = tab.data?.[0]?.rowData || [];
+    let header: string[] | null = null;
+    rows.forEach((r, row) => {
+      const cells: any[] = r?.values || [];
+      const vals = cells.map((c) => String(c?.formattedValue ?? "").replace(/\s+/g, " ").trim());
+      if (!vals.some(Boolean)) return;
+      const text = vals.filter(Boolean).join(" | ");
+      const filled = cells.filter((_, i) => vals[i]);
+      const struck = filled.every((c) => c?.effectiveFormat?.textFormat?.strikethrough || c?.userEnteredFormat?.textFormat?.strikethrough);
+      let ai = text;
+      if (!header) header = vals; // first filled row = column names
+      else ai = vals.map((v, i) => (v ? (header![i] ? `${header![i]}: ${v}` : v) : "")).filter(Boolean).join(" | ");
+      if (tabs.length > 1) ai = `[${name}] ${ai}`;
+      out.push({ text, start: row, end: row + 1, struck, sheet: { sheetId, row, cols: Math.max(cells.length, 1) }, ai });
+    });
+  }
+  return out;
 }

@@ -208,3 +208,23 @@ test("text without photo drops 'Photo attached'", () => {
   assert.ok(w.includes("completed at 2:15 PM. Thank you!"));
   assert.equal(withoutPhoto("Delivered! See photo attached. Thanks"), "Delivered! Thanks");
 });
+
+import { rowsFromSheet, sourceUrl } from "../lib/docLines.ts";
+
+test("google sheet rows", () => {
+  assert.equal(docIdFromUrl("https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789/edit#gid=0"), "sheet:1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789");
+  assert.equal(sourceUrl("sheet:abc"), "https://docs.google.com/spreadsheets/d/abc/edit");
+  const cell = (v: string, strike = false) => ({ formattedValue: v, effectiveFormat: { textFormat: { strikethrough: strike } } });
+  const book = { sheets: [{ properties: { sheetId: 7, title: "Jobs" }, data: [{ rowData: [
+    { values: [cell("Date"), cell("Address"), cell("Notes")] },
+    { values: [cell("12/1", true), cell("52 Bakertown rd", true), cell("", false)] },
+    {},
+    { values: [cell("12/2"), cell("4014 18th Ave"), cell("2 boxes")] },
+  ] }] }, { properties: { sheetId: 9, title: "Old", hidden: true }, data: [{ rowData: [{ values: [cell("x")] }] }] }] };
+  const rows = rowsFromSheet(book);
+  assert.equal(rows.length, 3);
+  assert.equal(rows[1].struck, true); // empty cells don't count
+  assert.equal(rows[2].text, "12/2 | 4014 18th Ave | 2 boxes");
+  assert.equal(rows[2].ai, "Date: 12/2 | Address: 4014 18th Ave | Notes: 2 boxes");
+  assert.deepEqual(rows[2].sheet, { sheetId: 7, row: 3, cols: 3 });
+});
