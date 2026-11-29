@@ -1,5 +1,5 @@
 import { after, NextResponse } from "next/server";
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { fromTwilio, publicUrl } from "@/lib/twilio";
 import { adminClient } from "@/lib/supabase-server";
 import { extractJobs, todayNY, transcribe } from "@/lib/extract";
 import { buildDraft } from "@/lib/draftFromExtract";
@@ -12,17 +12,6 @@ export const maxDuration = 60;
 
 const empty = () => new NextResponse("<Response></Response>", { headers: { "content-type": "text/xml" } });
 
-/** Twilio signs every webhook; reject anything not from Twilio. */
-function fromTwilio(req: Request, url: string, params: URLSearchParams): boolean {
-  const token = process.env.TWILIO_AUTH_TOKEN;
-  const sig = req.headers.get("x-twilio-signature");
-  if (!token || !sig) return false;
-  const data = url + [...params.keys()].sort().map((k) => k + params.getAll(k).join("")).join("");
-  const want = createHmac("sha1", token).update(data).digest();
-  const got = Buffer.from(sig, "base64");
-  return got.length === want.length && timingSafeEqual(got, want);
-}
-
 function digits(p: string) {
   return p.replace(/\D/g, "").replace(/^1(\d{10})$/, "$1");
 }
@@ -33,8 +22,7 @@ function digits(p: string) {
  */
 export async function POST(req: Request) {
   const params = new URLSearchParams(await req.text());
-  const base = process.env.PUBLIC_APP_URL || `${req.headers.get("x-forwarded-proto") || "https"}://${req.headers.get("host")}`;
-  if (!fromTwilio(req, `${base.replace(/\/$/, "")}/api/whatsapp`, params)) return new NextResponse("Forbidden", { status: 403 });
+  if (!fromTwilio(req, publicUrl(req, "/api/whatsapp"), params)) return new NextResponse("Forbidden", { status: 403 });
 
   const from = params.get("From") || "";      // whatsapp:+1845…
   const to = params.get("To") || "";          // the business WhatsApp number

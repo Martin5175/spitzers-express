@@ -134,7 +134,7 @@ The app checks the doc for new lines and makes them into jobs for that customer.
 3. Open **IAM & Admin → Service Accounts → Create service account**. Name it `spitzers-docs`, click **Done** (no roles needed).
 4. Click the new account → **Keys → Add key → Create new key → JSON**. A file downloads.
 5. In Vercel, add `GOOGLE_SERVICE_ACCOUNT_JSON` and paste the **whole contents** of that file. Redeploy.
-6. In the app, open the customer → **📄 sends jobs in a Google Doc…**. It shows an email ending in `iam.gserviceaccount.com`. Ask the office to **Share** the doc with that email as an **Editor** (Editor is needed to cross lines out).
+6. In the app, open the customer → **📄 sends jobs in a Google Doc…**. It shows the email to invite. It looks like `spitzers-docs@your-project-id.iam.gserviceaccount.com` (also in the JSON file, as `client_email`). Ask the office to **Share** the doc with that email as an **Editor** (Editor is needed to cross lines out).
 7. Paste the doc link and tap **Link doc**. Choose **Only new lines from now** so old lines aren't turned into jobs.
 
 How it works:
@@ -159,12 +159,22 @@ WhatsApp doesn't let apps read his own chats or groups. He has three ways to get
 1. **Copy and paste (works now, free):** in WhatsApp press and hold the message → **Copy** (select several to copy them together). In the app tap **+ New Job → 🎤 Voice → 📋 Paste a WhatsApp message**. He checks the job and taps **Looks good**.
 2. **Share (Android, works now, free):** after adding the app to the home screen, press and hold the message → **Share** → **Spitzer's**. It opens with the job already read.
 3. **Forward to the business WhatsApp number (automatic):** jobs are added without opening the app, and he gets a WhatsApp reply listing them. Text and voice notes both work.
-   1. In Twilio: **Messaging → Senders → WhatsApp senders**, and register the Twilio number (or a new one) for WhatsApp. Twilio walks you through linking a Meta Business account. Approval can take a few days. The number can't already be in use on a WhatsApp app.
+   1. In Twilio: **Messaging → Senders → WhatsApp senders**, and register **the same Twilio number you already text from** (no new number needed). Twilio walks you through linking a Meta Business account and verifies the number by itself. Approval can take a few days. The number can't already be in use on a WhatsApp app. Afterwards, check that the number still sends texts and still has the call setting from "Forward calls" below, because WhatsApp setup can change it.
    2. In the sender's settings, set **Webhook URL for incoming messages** to `https://YOUR-APP/api/whatsapp` (method POST).
    3. In Vercel, add `WHATSAPP_ALLOWED_NUMBERS` with the driver's phone (and the office's), comma separated, e.g. `8455551234,8455556789`. Messages from any other number are ignored. Also add `PUBLIC_APP_URL` with the app's address, e.g. `https://spitzers-express.vercel.app`. Redeploy.
    4. Save the business number in his phone. To add a job, he forwards the customer's message to that number.
 
    Cost: Twilio charges about half a cent per WhatsApp message each way. Replies to messages he sends are free on WhatsApp's side.
+
+   Why not a WhatsApp group? WhatsApp's API only allows groups for businesses with an "Official Business Account" (the verified badge), which a small business usually can't get. The business number also can't join a group someone else made. Forwarding to the number does the same job.
+
+### Forward calls to the business number
+Customers who call the Twilio number can ring through to another phone.
+
+1. In Vercel, add `CALL_FORWARD_TO` with the phone that should ring, e.g. `8455551234`, and `PUBLIC_APP_URL` if it isn't there yet. Redeploy.
+2. In Twilio: **Phone Numbers → Manage → Active numbers →** click the number **→ Voice configuration → A call comes in → Webhook**, set `https://YOUR-APP/api/call`, method **HTTP POST**, and **Save**.
+
+The caller's own number shows on the phone that rings. If nobody answers in about 25 seconds, the caller hears a short message. Cost: about 2¢ per minute (Twilio charges for the incoming call and the forwarded call).
 
 ---
 
