@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import Shell, { Sheet, toast } from "@/components/Shell";
 import PaymentSheet from "@/components/PaymentSheet";
@@ -8,6 +8,7 @@ import { sb } from "@/lib/supabase-browser";
 import { useContacts } from "@/lib/useContacts";
 import { money } from "@/lib/money";
 import { niceDate, todayISO } from "@/lib/dates";
+import { findMatches, norm } from "@/lib/match";
 
 type Owing = { customer_id: string; balance: number; oldest: string | null };
 type InvoiceDue = { customer_id: string; count: number; total: number };
@@ -22,6 +23,35 @@ export default function Money() {
   const [pickOpen, setPickOpen] = useState(false);
   const [payFor, setPayFor] = useState<string | null>(null);
   const [sending, setSending] = useState<string | null>(null);
+  const [q, setQ] = useState("");
+  const [found, setFound] = useState<any[] | null>(null);
+
+  // Search: customers by name or nickname (typos OK), payments also by note or amount
+  const query = q.trim();
+  const matchIds = useMemo(() => {
+    if (!query) return null;
+    const n = norm(query);
+    const ids = new Set(contacts.filter((c) => n && [c.name, ...(c.aliases || [])].some((x) => norm(x).includes(n))).map((c) => c.id));
+    findMatches(query, contacts, 0.75).forEach((m) => ids.add(m.item.id));
+    return ids;
+  }, [query, contacts]);
+  const amount = /^\$?\d+(\.\d{1,2})?$/.test(query) ? Number(query.replace("$", "")) : null;
+
+  useEffect(() => {
+    if (!query) { setFound(null); return; }
+    const t = setTimeout(async () => {
+      const safe = query.replace(/[,()*%\\]/g, " ").trim();
+      const ors = [...(matchIds || [])].slice(0, 100).length ? [`customer_id.in.(${[...matchIds!].slice(0, 100).join(",")})`] : [];
+      if (safe) ors.push(`note.ilike.*${safe}*`, `method.ilike.*${safe}*`);
+      if (amount != null) ors.push(`amount.eq.${amount}`);
+      if (!ors.length) { setFound([]); return; }
+      const { data } = await sb().from("payments").select("id, customer_id, amount, method, received_on, note").or(ors.join(",")).order("received_on", { ascending: false }).limit(50);
+      setFound(data || []);
+    }, 300);
+    return () => clearTimeout(t);
+  }, [query, matchIds, amount]);
+
+  const hit = (cid: string, total?: number) => !matchIds || matchIds.has(cid) || (amount != null && total != null && Math.abs(total - amount) < 0.005);
 
   const load = useCallback(async () => {
     const t = todayISO();
@@ -73,12 +103,24 @@ export default function Money() {
     load();
   }
 
-  const totalOwed = owing.reduce((s, o) => s + o.balance, 0);
+  const shownOwing = owing.filter((o) => hit(o.customer_id, o.balance));
+  const shownDue = due.filter((d) => hit(d.customer_id, d.total));
+  const payments = found ?? recent;
+  const totalOwed = shownOwing.reduce((s, o) => s + o.balance, 0);
 
   return (
     <Shell title="Money">
       <button className="btn primary block xl" onClick={() => setPickOpen(true)}>💵 Record a payment</button>
 
+      <div className="row" style={{ marginTop: 12 }}>
+        <input className="input grow" type="search" placeholder="🔍 Search customer, amount or note…" value={q} onChange={(e) => setQ(e.target.value)} />
+        {q && <button className="btn sm ghost" onClick={() => setQ("")} aria-label="Clear search">✕</button>}
+      </div>
+      {query && !shownOwing.length && !shownDue.length && found?.length === 0 && (
+        <div className="card center muted" style={{ marginTop: 12 }}>Nothing found for “{query}”</div>
+      )}
+
+      {!query && <>
       <div className="h2">Today</div>
       <div className="card">
         <div className="summary">
@@ -93,11 +135,12 @@ export default function Money() {
         )}
         <div className="muted small center" style={{ marginTop: 4 }}>{day.stops} stops finished today</div>
       </div>
+      </>}
 
-      {due.length > 0 && (
+      {shownDue.length > 0 && (
         <>
           <div className="h2">Invoices to send</div>
-          {due.map((d) => {
+          {shownDue.map((d) => {
             const c = names[d.customer_id];
             const email = c?.invoice_email || c?.email;
             return (
@@ -114,9 +157,9 @@ export default function Money() {
         </>
       )}
 
-      <div className="h2">Who owes money · {money(totalOwed)}</div>
-      {owing.length === 0 && <div className="card center">Nobody owes anything 🎉</div>}
-      {owing.map((o) => (
+      {(!query || shownOwing.length > 0) && <div className="h2">Who owes money · {money(totalOwed)}</div>}
+      {!query && owing.length === 0 && <div className="card center">Nobody owes anything 🎉</div>}
+      {shownOwing.map((o) => (
         <div key={o.customer_id} className="list-item">
           <Link href={`/customers/${o.customer_id}`} className="grow">
             <div style={{ fontWeight: 800 }}>{names[o.customer_id]?.name || "?"}</div>
@@ -127,10 +170,10 @@ export default function Money() {
         </div>
       ))}
 
-      {recent.length > 0 && (
+      {payments.length > 0 && (
         <>
-          <div className="h2">Recent payments</div>
-          {recent.map((p) => (
+          <div className="h2">{query ? `Payments · ${money(payments.reduce((t: number, p: any) => t + Number(p.amount), 0))}` : "Recent payments"}</div>
+          {payments.map((p) => (
             <div key={p.id} className="row card" style={{ marginTop: 6, padding: 10 }}>
               <div className="grow">
                 <b>{names[p.customer_id]?.name || "—"}</b>
