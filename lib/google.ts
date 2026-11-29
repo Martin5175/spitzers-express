@@ -1,0 +1,72 @@
+// Server only: Google Docs access with a service account (a robot Google account).
+// The customer's doc is shared with the service account's email as an Editor.
+import { createSign } from "node:crypto";
+
+type ServiceAccount = { client_email: string; private_key: string };
+
+function account(): ServiceAccount | null {
+  const json = process.env.GOOGLE_SERVICE_ACCOUNT_JSON;
+  if (json) {
+    try {
+      const a = JSON.parse(json);
+      if (a.client_email && a.private_key) return { client_email: a.client_email, private_key: a.private_key };
+    } catch {}
+  }
+  const email = process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL, key = process.env.GOOGLE_SERVICE_ACCOUNT_KEY;
+  if (email && key) return { client_email: email, private_key: key.replace(/\\n/g, "\n") };
+  return null;
+}
+
+export function robotEmail(): string | null {
+  return account()?.client_email || null;
+}
+
+let cached: { token: string; exp: number } | null = null;
+
+async function token(): Promise<string> {
+  if (cached && cached.exp > Date.now() + 60_000) return cached.token;
+  const a = account();
+  if (!a) throw new Error("Google Doc reading isn't set up yet (missing GOOGLE_SERVICE_ACCOUNT_JSON).");
+  const now = Math.floor(Date.now() / 1000);
+  const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString("base64url");
+  const unsigned = `${b64({ alg: "RS256", typ: "JWT" })}.${b64({
+    iss: a.client_email, scope: "https://www.googleapis.com/auth/documents",
+    aud: "https://oauth2.googleapis.com/token", iat: now, exp: now + 3600,
+  })}`;
+  const sig = createSign("RSA-SHA256").update(unsigned).sign(a.private_key).toString("base64url");
+  const r = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion: `${unsigned}.${sig}` }),
+  });
+  if (!r.ok) throw new Error("Google sign-in failed. Check the GOOGLE_SERVICE_ACCOUNT_JSON key.");
+  const j = await r.json();
+  cached = { token: j.access_token, exp: Date.now() + (j.expires_in || 3600) * 1000 };
+  return cached.token;
+}
+
+async function explain(r: Response): Promise<string> {
+  const who = robotEmail();
+  if (r.status === 403 || r.status === 404) return `The app can't open this doc. Share it with ${who} as an Editor.`;
+  try { return (await r.json()).error?.message || `Google error ${r.status}`; } catch { return `Google error ${r.status}`; }
+}
+
+export async function getDoc(docId: string): Promise<any> {
+  const r = await fetch(`https://docs.googleapis.com/v1/documents/${encodeURIComponent(docId)}`, { headers: { Authorization: `Bearer ${await token()}` } });
+  if (!r.ok) throw new Error(await explain(r));
+  return r.json();
+}
+
+/** Crosses out (or un-crosses) these parts of the doc. */
+export async function setStrike(docId: string, ranges: { start: number; end: number }[], on: boolean): Promise<void> {
+  if (!ranges.length) return;
+  const requests = ranges.map((x) => ({
+    updateTextStyle: { range: { startIndex: x.start, endIndex: x.end }, textStyle: { strikethrough: on }, fields: "strikethrough" },
+  }));
+  const r = await fetch(`https://docs.googleapis.com/v1/documents/${encodeURIComponent(docId)}:batchUpdate`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${await token()}`, "content-type": "application/json" },
+    body: JSON.stringify({ requests }),
+  });
+  if (!r.ok) throw new Error(await explain(r));
+}

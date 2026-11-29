@@ -1,5 +1,6 @@
-// Route groups. Each day's stops are split into these groups, each with its own Google Maps link.
-export const AREAS = ["Monroe", "Monsey", "Williamsburg", "Borough Park", "Other"] as const;
+// Route groups, in the order the driver does them. Each day's stops are split into these groups,
+// each with its own Google Maps link. In Brooklyn he does Borough Park first, then Williamsburg.
+export const AREAS = ["Monroe", "Monsey", "Borough Park", "Williamsburg", "Other"] as const;
 export type Area = (typeof AREAS)[number];
 
 const RULES: [Area, string[]][] = [

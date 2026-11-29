@@ -4,9 +4,10 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import Shell, { Sheet, toast } from "@/components/Shell";
 import PhotoButton from "@/components/PhotoButton";
+import DeliverButton from "@/components/DeliverButton";
 import PaymentSheet from "@/components/PaymentSheet";
 import { sb } from "@/lib/supabase-browser";
-import { draftPatternKey, loadContacts, loadJobs, photoUrls, savePreferredPrice, setStopDone, textPhoto } from "@/lib/data";
+import { draftPatternKey, loadContacts, loadJobs, photoUrls, savePreferredPrice, setStopDone, textDelivered, textPhoto } from "@/lib/data";
 import type { Contact, JobFull } from "@/lib/types";
 import { money } from "@/lib/money";
 import { niceDate } from "@/lib/dates";
@@ -113,6 +114,11 @@ export default function JobPage() {
     await savePreferredPrice(job!.customer_id, key, job!.price);
     toast(`${money(job!.price)} saved as the usual price for this trip`);
   }
+  async function resendText(stopId: string) {
+    const r = await textDelivered(stopId);
+    toast(r.ok ? "✓ " + r.message : "⚠️ " + r.message);
+    load();
+  }
   async function resend(p: Photo) {
     const r = await textPhoto(p.id);
     toast(r.ok ? "✓ " + r.message : "⚠️ " + r.message);
@@ -128,6 +134,8 @@ export default function JobPage() {
         <span className={"tag " + dsc}>{ds}</span>
         <span className={"tag " + psc}>{ps}</span>
         {job.invoice_requested && <span className="tag grey">{job.invoice_id ? "Invoiced" : "Invoice wanted"}</span>}
+        {job.source === "gdoc" && <span className="tag grey">📄 From Google Doc</span>}
+        {job.source === "whatsapp" && <span className="tag grey">💬 From WhatsApp</span>}
         <span className="muted small" style={{ marginLeft: "auto" }}>{niceDate(job.job_date)}</span>
       </div>
       {job.description && <div className="card" style={{ marginTop: 12 }}>📦 {job.description}</div>}
@@ -165,20 +173,25 @@ export default function JobPage() {
                 {p.text_status === "not_sent" && <button className="link" onClick={() => resend(p)}>Text this photo</button>}
               </div>
             ))}
+            {s.kind === "dropoff" && s.text_status && (
+              <div className="small" style={{ marginTop: 4 }}>
+                {s.text_status === "sent" && <span style={{ color: "var(--green)" }}>✓ Text (no photo) sent to {s.text_to}</span>}
+                {s.text_status === "failed" && <span style={{ color: "var(--red)" }}>⚠️ Text failed: {s.text_error} <button className="link" onClick={() => resendText(s.id)}>Resend</button></span>}
+                {s.text_status === "skipped" && <span className="muted">Not texted ({s.text_error})</span>}
+                {s.text_status === "not_sent" && <button className="link" onClick={() => resendText(s.id)}>Send the text now</button>}
+              </div>
+            )}
             <div style={{ marginTop: 10 }}>
               {s.status === "pending" ? (
                 s.kind === "dropoff" ? (
-                  <>
-                    <PhotoButton jobId={job.id} stopId={s.id} onDone={load} allowPick />
-                    <button className="link" onClick={async () => { await setStopDone(s.id, job.id, true); load(); }}>Delivered without photo</button>
-                  </>
+                  <DeliverButton jobId={job.id} stopId={s.id} onDone={load} />
                 ) : (
                   <button className="btn primary block" onClick={async () => { await setStopDone(s.id, job.id, true); toast("Picked up ✓"); load(); }}>✓ Picked up</button>
                 )
               ) : (
                 <div className="row">
                   {s.kind === "dropoff" && <PhotoButton jobId={job.id} stopId={s.id} markDone={false} onDone={load} className="btn sm" label="📷 Add photo" />}
-                  <button className="btn sm ghost" onClick={async () => { await setStopDone(s.id, job.id, false); load(); }}>Undo</button>
+                  <button className="btn sm ghost" onClick={async () => { const doc = await setStopDone(s.id, job.id, false); if (doc) toast(doc); load(); }}>Undo</button>
                 </div>
               )}
             </div>

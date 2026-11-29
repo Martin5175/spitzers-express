@@ -20,3 +20,12 @@ export function fillMessage(tpl: string, v: Record<string, string | null | undef
     .replace(/\bto\s+was\b/, "was")
     .trim();
 }
+
+/** The same message for a delivery text sent without a photo: drops "Photo attached." and similar. */
+export function withoutPhoto(text: string): string {
+  return text
+    .replace(/\s*\bsee\s+(the\s+)?(attached\s+)?photos?( attached)?\b[.!]?/gi, "")
+    .replace(/\s*\b(a\s+|the\s+)?(delivery\s+)?photos?\s+(is\s+|are\s+)?(attached|included|below)\b[.!]?/gi, "")
+    .replace(/ {2,}/g, " ")
+    .trim();
+}

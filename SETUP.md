@@ -116,11 +116,63 @@ What the import does:
 
 ---
 
+## 9. Update 3: text without photo, Google Doc jobs, route sorting, WhatsApp
+
+Run this once first: in Supabase → **SQL Editor → New query**, paste all of `supabase/update-3-doc-whatsapp-route.sql` and click **Run**.
+
+### Delivered: photo or text only
+Nothing to set up. When he taps **✓ Delivered**, he picks:
+- **📷 Take photo**: the photo is texted, same as before.
+- **💬 Send text without photo**: the same message goes out, minus "Photo attached".
+- **Delivered, don't send a text**.
+
+### Google Doc jobs (one customer writes jobs in a Google Doc)
+The app checks the doc for new lines and makes them into jobs for that customer. When a job is delivered, its line is crossed out in the doc so the office can text their own customer.
+
+1. Go to **console.cloud.google.com**. Create a project (or use the one from address suggestions).
+2. Open **APIs & Services → Library**, search **Google Docs API**, and click **Enable**.
+3. Open **IAM & Admin → Service Accounts → Create service account**. Name it `spitzers-docs`, click **Done** (no roles needed).
+4. Click the new account → **Keys → Add key → Create new key → JSON**. A file downloads.
+5. In Vercel, add `GOOGLE_SERVICE_ACCOUNT_JSON` and paste the **whole contents** of that file. Redeploy.
+6. In the app, open the customer → **📄 sends jobs in a Google Doc…**. It shows an email ending in `iam.gserviceaccount.com`. Ask the office to **Share** the doc with that email as an **Editor** (Editor is needed to cross lines out).
+7. Paste the doc link and tap **Link doc**. Choose **Only new lines from now** so old lines aren't turned into jobs.
+
+How it works:
+- The app checks the doc when he opens **Today**, and every 2 minutes while it's open. **🔄 Check the doc now** on the customer page checks right away.
+- It waits until the office has stopped typing for a minute, so a half-written job isn't picked up.
+- If the doc only says where to deliver, the job picks up from that customer's usual pickup address.
+- Anything unclear (no price, a name it didn't know) shows up in **Settings → Things to check**.
+- If the office edits a line after it became a job, no second job is made. It shows in **Things to check** instead.
+- **Undo** on a delivery removes the cross-out.
+- Optional, to check even when the app is closed: make a free account at **cron-job.org** and add a job every 5 minutes calling `https://YOUR-APP/api/cron/inbox` with the header `Authorization: Bearer YOUR_CRON_SECRET`. (Vercel's free plan can only run its own scheduled jobs once a day.)
+- Tip: if the office sends their own texts to their customers, set this customer's **Delivery photo text goes to** to **Don't text**.
+
+### Best order from where he is (live traffic)
+**📍 Best order from where I am** on Today puts the stops in the quickest order from his location. It also has one button per area. Areas still go in this order: Monroe → Monsey → **Borough Park → Williamsburg**. Each area starts where the last one ended, and a drop-off never comes before its own pickup. The Google Maps buttons then open the route in that order.
+
+- **With live traffic (recommended):** in Google Cloud, enable **Routes API** on the same project as `GOOGLE_MAPS_API_KEY` (see "Better address suggestions" below). One driver stays well inside Google's free monthly allowance.
+- **Without a Google key**, it sorts by distance instead (no traffic).
+
+### WhatsApp messages → jobs
+WhatsApp doesn't let apps read his own chats or groups. He has three ways to get a message in:
+
+1. **Copy and paste (works now, free):** in WhatsApp press and hold the message → **Copy** (select several to copy them together). In the app tap **+ New Job → 🎤 Voice → 📋 Paste a WhatsApp message**. He checks the job and taps **Looks good**.
+2. **Share (Android, works now, free):** after adding the app to the home screen, press and hold the message → **Share** → **Spitzer's**. It opens with the job already read.
+3. **Forward to the business WhatsApp number (automatic):** jobs are added without opening the app, and he gets a WhatsApp reply listing them. Text and voice notes both work.
+   1. In Twilio: **Messaging → Senders → WhatsApp senders**, and register the Twilio number (or a new one) for WhatsApp. Twilio walks you through linking a Meta Business account. Approval can take a few days. The number can't already be in use on a WhatsApp app.
+   2. In the sender's settings, set **Webhook URL for incoming messages** to `https://YOUR-APP/api/whatsapp` (method POST).
+   3. In Vercel, add `WHATSAPP_ALLOWED_NUMBERS` with the driver's phone (and the office's), comma separated, e.g. `8455551234,8455556789`. Messages from any other number are ignored. Also add `PUBLIC_APP_URL` with the app's address, e.g. `https://spitzers-express.vercel.app`. Redeploy.
+   4. Save the business number in his phone. To add a job, he forwards the customer's message to that number.
+
+   Cost: Twilio charges about half a cent per WhatsApp message each way. Replies to messages he sends are free on WhatsApp's side.
+
+---
+
 ## How he uses it day to day
 
-- **🚚 Today:** all stops for the day, split into Monroe / Monsey / Williamsburg / Borough Park, each with an **Open in Google Maps** button. Tap **✓ Picked up** at a pickup. At a drop-off, tap **📷 Delivered**: the camera opens, the photo is saved, and it's texted automatically. Use the ↑ ↓ arrows to change the order.
+- **🚚 Today:** all stops for the day, split into Monroe / Monsey / Borough Park / Williamsburg, each with an **Open in Google Maps** button. Tap **📍 Best order from where I am** to sort them quickest-first with live traffic. Tap **✓ Picked up** at a pickup. At a drop-off, tap **✓ Delivered** and choose **📷 Take photo** (texted with the photo) or **💬 Send text without photo**. Use the ↑ ↓ arrows to change the order by hand.
 - **➕ New Job:** pick the customer, tap one of their **usual trips**, check the price, and tap **Add**.
-- **🎤 Voice:** tap the mic and say the jobs. Check each one and tap **Looks good**. Yellow boxes are guesses from past trips that he didn't say in the memo.
+- **🎤 Voice:** tap the mic and say the jobs, or tap **📋 Paste a WhatsApp message**. Check each one and tap **Looks good**. Yellow boxes are guesses from past trips that he didn't say in the memo.
 - **👥 Customers:** phone numbers, usual trips, saved prices, what they owe, and who gets the photo text.
 - **💵 Money:** today's totals, who owes money, record a payment (one payment can cover many jobs), and send invoices.
 
@@ -132,6 +184,8 @@ Address suggestions work out of the box using free OpenStreetMap data. For Googl
 3. In Vercel, add `GOOGLE_MAPS_API_KEY` with that key and redeploy.
 
 Google gives a large free monthly allowance, which one driver won't use up.
+
+For **📍 Best order with live traffic**, also turn on **Routes API** in the same project. The same key is used.
 
 ## If something goes wrong
 

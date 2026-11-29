@@ -3,7 +3,7 @@ import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import Shell, { toast } from "@/components/Shell";
-import PhotoButton from "@/components/PhotoButton";
+import DeliverButton from "@/components/DeliverButton";
 import { sb } from "@/lib/supabase-browser";
 import { loadContacts, loadJobs, setStopDone } from "@/lib/data";
 import type { Contact, JobFull, Stop } from "@/lib/types";
@@ -13,6 +13,10 @@ import { addDays, niceDate, todayISO } from "@/lib/dates";
 import { money } from "@/lib/money";
 
 type Row = Stop & { job: JobFull };
+
+function fmtMin(m: number) {
+  return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`;
+}
 
 function Today() {
   const params = useSearchParams();
@@ -35,6 +39,28 @@ function Today() {
     } else setLeftover([]);
   }, [date]);
   useEffect(() => { setLoading(true); load(); }, [load]);
+
+  // New jobs from customers' Google Docs: look when the app opens and every 2 minutes while it's open
+  useEffect(() => {
+    if (date !== todayISO()) return;
+    let stop = false;
+    const look = async () => {
+      if (document.visibilityState !== "visible") return;
+      try {
+        const r = await (await fetch("/api/gdoc/check", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).json();
+        if (!stop && r.added) {
+          const who = [...new Set((r.results || []).filter((x: any) => x.added).map((x: any) => x.customer))].join(", ");
+          toast(`📄 ${r.added} new job${r.added > 1 ? "s" : ""} from ${who}'s Google Doc`);
+          load();
+        }
+      } catch {}
+    };
+    look();
+    const t = setInterval(look, 120_000);
+    const onShow = () => document.visibilityState === "visible" && look();
+    document.addEventListener("visibilitychange", onShow);
+    return () => { stop = true; clearInterval(t); document.removeEventListener("visibilitychange", onShow); };
+  }, [date, load]);
   useEffect(() => { router.replace(date === todayISO() ? "/" : `/?date=${date}`); }, [date]); // eslint-disable-line
 
   const rows: Row[] = useMemo(
@@ -61,13 +87,69 @@ function Today() {
     ]);
     load();
   }
+  const [sorting, setSorting] = useState<string | null>(null);
+  const [sortNote, setSortNote] = useState<Record<string, string>>({});
+
+  function here(): Promise<{ lat: number; lng: number } | null> {
+    return new Promise((res) => {
+      if (!navigator.geolocation) return res(null);
+      navigator.geolocation.getCurrentPosition(
+        (p) => res({ lat: p.coords.latitude, lng: p.coords.longitude }),
+        () => res(null),
+        { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 }
+      );
+    });
+  }
+
+  /** Puts one area's stops in the quickest order from `start`. Returns the last stop. */
+  async function sortArea(area: string, list: Row[], start: { lat: number; lng: number } | { address: string; area: string | null } | null): Promise<Row | null> {
+    if (list.length < 2) return list[list.length - 1] || null;
+    const ids = new Set(list.map((x) => x.id));
+    const stops = list.map((r) => ({
+      id: r.id, address: r.address_text || "", area: r.area,
+      // a drop-off waits for its own pickup when both are in this area
+      after: r.kind === "dropoff" ? r.job.stops.filter((x) => x.kind === "pickup" && x.status === "pending" && ids.has(x.id)).map((x) => x.id) : [],
+    }));
+    const res = await fetch("/api/route-order", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ start, stops }) });
+    const j = await res.json();
+    if (!res.ok) throw new Error(j.error || "Couldn't sort");
+    const slots = list.map((r) => Number(r.route_order)).sort((a, b) => a - b);
+    for (let k = 1; k < slots.length; k++) if (slots[k] <= slots[k - 1]) slots[k] = slots[k - 1] + 0.001; // keep them distinct
+    await Promise.all((j.order as string[]).map((id, k) => sb().from("stops").update({ route_order: slots[k] }).eq("id", id)));
+    const time = new Date().toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+    setSortNote((n) => ({ ...n, [area]: `Sorted at ${time}${start ? " from where you were" : ""} · ${j.traffic ? `live traffic · about ${fmtMin(j.minutes)} driving` : "by distance (no live traffic)"}` }));
+    const last = j.order[j.order.length - 1];
+    return list.find((r) => r.id === last) || null;
+  }
+
+  async function sortFromHere(only?: string) {
+    setSorting(only || "all");
+    try {
+      const pos = await here();
+      if (!pos) toast("Location is off — sorting without your starting point");
+      let start: { lat: number; lng: number } | { address: string; area: string | null } | null = pos;
+      for (const g of groups) {
+        if (only && g.area !== only) continue;
+        const last = await sortArea(g.area, g.stops, start);
+        // the next area starts where this one ends
+        start = last?.address_text ? { address: last.address_text, area: last.area } : start;
+      }
+      toast("✓ Stops sorted — quickest first");
+    } catch (e: any) {
+      toast("⚠️ " + (e.message || "Couldn't sort"));
+    }
+    setSorting(null);
+    load();
+  }
+
   async function pickedUp(r: Row) {
     await setStopDone(r.id, r.job_id, true);
     toast("Picked up ✓");
     load();
   }
   async function undo(r: Row) {
-    await setStopDone(r.id, r.job_id, false);
+    const doc = await setStopDone(r.id, r.job_id, false);
+    if (doc) toast(doc);
     load();
   }
   async function moveLeftoverToToday() {
@@ -104,6 +186,12 @@ function Today() {
         <div><b>{done.length}</b><span>done</span></div>
       </div>
 
+      {pending.length > 1 && (
+        <button className="btn primary block" style={{ marginTop: 12 }} disabled={!!sorting} onClick={() => sortFromHere()}>
+          {sorting === "all" ? "Sorting…" : "📍 Best order from where I am"}
+        </button>
+      )}
+
       {loading && <p className="muted center">Loading…</p>}
 
       {!loading && rows.length === 0 && (
@@ -127,6 +215,12 @@ function Today() {
                 <div className="area-name">{g.area}</div>
                 <span className="tag grey">{g.stops.length} stop{g.stops.length > 1 ? "s" : ""}</span>
               </div>
+              {g.stops.length > 1 && (
+                <button className="btn sm block" style={{ marginTop: 10 }} disabled={!!sorting} onClick={() => sortFromHere(g.area)}>
+                  {sorting === g.area ? "Sorting…" : `📍 Sort ${g.area} from where I am`}
+                </button>
+              )}
+              {sortNote[g.area] && <div className="muted small" style={{ marginTop: 6 }}>{sortNote[g.area]}</div>}
               {links.map((l, i) => (
                 <a key={i} href={l} target="_blank" rel="noreferrer" className="btn dark block" style={{ marginTop: 10 }}>
                   🗺️ Open {g.area} route{links.length > 1 ? ` (part ${i + 1})` : ""} in Google Maps
@@ -163,7 +257,7 @@ function Today() {
                     {r.kind === "pickup" ? (
                       <button className="btn primary block" onClick={() => pickedUp(r)}>✓ Picked up</button>
                     ) : (
-                      <PhotoButton jobId={r.job_id} stopId={r.id} onDone={load} className="btn green block" label="📷 Delivered" />
+                      <DeliverButton jobId={r.job_id} stopId={r.id} onDone={load} className="btn green block" label="✓ Delivered" />
                     )}
                     {tel && <a className="btn block" href={`tel:${tel}`}>📞 Call</a>}
                   </div>

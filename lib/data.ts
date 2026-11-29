@@ -1,8 +1,8 @@
 "use client";
 import { sb } from "./supabase-browser";
 import type { Contact, Address, Stop, Job, JobMoney, JobFull } from "./types";
-import { detectArea } from "./areas";
-import { patternKey, type HistJob, type PreferredPrice } from "./suggest";
+import type { HistJob, PreferredPrice } from "./suggest";
+import { customerHistoryWith, refreshJobStatusWith, saveDraftWith, type Draft } from "./jobs-core";
 
 export async function loadContacts(): Promise<Contact[]> {
   const { data, error } = await sb().from("contacts").select("*").order("name").limit(5000);
@@ -49,19 +49,7 @@ export async function loadMoney(jobIds: string[]): Promise<Record<string, JobMon
 }
 
 export async function customerHistory(customerId: string): Promise<{ jobs: HistJob[]; preferred: PreferredPrice[] }> {
-  const [{ data: jobs }, { data: pref }] = await Promise.all([
-    sb().from("jobs").select("id, job_date, price, description, delivery_status, stops(kind, seq, contact_id, address_id, address_text, area, instructions)")
-      .eq("customer_id", customerId).neq("delivery_status", "cancelled")
-      .order("job_date", { ascending: false }).order("created_at", { ascending: false }).limit(150),
-    sb().from("preferred_prices").select("pattern_key, amount, label").eq("customer_id", customerId),
-  ]);
-  return {
-    jobs: (jobs || []).map((j: any) => ({
-      ...j, price: j.price == null ? null : Number(j.price),
-      stops: (j.stops || []).sort((a: any, b: any) => a.seq - b.seq),
-    })),
-    preferred: (pref || []).map((p: any) => ({ ...p, amount: Number(p.amount) })),
-  };
+  return customerHistoryWith(sb(), customerId);
 }
 
 export async function savePreferredPrice(customerId: string, key: string, amount: number, label?: string) {
@@ -79,124 +67,32 @@ export async function createContact(c: Partial<Contact> & { name: string }): Pro
 }
 
 // ---------- Job drafts ----------
-export type DraftStop = {
-  id?: string;
-  kind: "pickup" | "dropoff";
-  contact_id: string | null;
-  address_id: string | null;
-  address_text: string;
-  area: string | null;
-  instructions: string;
-  status?: "pending" | "done";
-  suggested?: string[]; // which fields were suggested rather than told
-};
-export type Draft = {
-  id?: string;
-  job_date: string;
-  customer_id: string | null;
-  description: string;
-  notes: string;
-  price: string;
-  priceWhy?: string;
-  invoice_requested: boolean;
-  stops: DraftStop[];
-  suggested?: string[];
-  flags?: string[];
-  source?: "manual" | "voice";
-};
-
-export function emptyStop(kind: "pickup" | "dropoff"): DraftStop {
-  return { kind, contact_id: null, address_id: null, address_text: "", area: null, instructions: "", suggested: [] };
-}
-
-export function draftPatternKey(d: Draft) {
-  return patternKey(d.stops.map((s) => ({ kind: s.kind, contact_id: s.contact_id, address_id: s.address_id, address_text: s.address_text || null, area: s.area, instructions: null })));
-}
+export { emptyStop, draftPatternKey, type Draft, type DraftStop } from "./jobs-core";
 
 /** Saves a job and its stops. New addresses are remembered on the stop's contact (or the customer). */
 export async function saveDraft(d: Draft): Promise<string> {
-  const s = sb();
-  // Remember addresses
-  for (const st of d.stops) {
-    const line = st.address_text.trim();
-    if (!line) { st.address_id = null; continue; }
-    if (!st.area) st.area = detectArea(line);
-    const owner = st.contact_id || d.customer_id;
-    if (st.address_id) {
-      const { data: a } = await s.from("addresses").select("line").eq("id", st.address_id).maybeSingle();
-      if (a && a.line.trim().toLowerCase() === line.toLowerCase()) {
-        if (st.area) await s.from("addresses").update({ area: st.area }).eq("id", st.address_id);
-        continue;
-      }
-    }
-    let q = s.from("addresses").select("id, area").ilike("line", line.replace(/[%_]/g, "\\$&"));
-    q = owner ? q.eq("contact_id", owner) : q.is("contact_id", null);
-    const { data: found } = await q.limit(1);
-    if (found && found.length) st.address_id = found[0].id;
-    else {
-      const { data: na } = await s.from("addresses").insert({ contact_id: owner, line, area: st.area }).select("id").single();
-      st.address_id = na?.id || null;
-    }
-  }
-  const row = {
-    job_date: d.job_date,
-    customer_id: d.customer_id,
-    description: d.description.trim() || null,
-    notes: d.notes.trim() || null,
-    price: d.price.trim() === "" ? null : Number(d.price),
-    invoice_requested: d.invoice_requested,
-    source: d.source || "manual",
-  };
-  let jobId = d.id;
-  if (jobId) {
-    const { error } = await s.from("jobs").update(row).eq("id", jobId);
-    if (error) throw error;
-  } else {
-    const { data, error } = await s.from("jobs").insert(row).select("id").single();
-    if (error) throw error;
-    jobId = data.id as string;
-  }
-  // route order: new stops go to the end of that day's list
-  const { data: dayStops } = await s.from("stops").select("route_order, jobs!inner(job_date)").eq("jobs.job_date", d.job_date).order("route_order", { ascending: false }).limit(1);
-  let next = dayStops && dayStops.length ? Number(dayStops[0].route_order) + 1 : 1;
-
-  const keepIds = d.stops.filter((x) => x.id).map((x) => x.id!);
-  if (d.id) {
-    const { data: existing } = await s.from("stops").select("id").eq("job_id", jobId);
-    const remove = (existing || []).map((x: any) => x.id).filter((id: string) => !keepIds.includes(id));
-    if (remove.length) await s.from("stops").delete().in("id", remove);
-  }
-  for (let i = 0; i < d.stops.length; i++) {
-    const st = d.stops[i];
-    const r = {
-      job_id: jobId, seq: i, kind: st.kind, contact_id: st.contact_id, address_id: st.address_id,
-      address_text: st.address_text.trim() || null, area: st.area, instructions: st.instructions.trim() || null,
-    };
-    if (st.id) await s.from("stops").update(r).eq("id", st.id);
-    else await s.from("stops").insert({ ...r, route_order: next++ });
-  }
-  await refreshJobStatus(jobId!);
-  return jobId!;
+  return saveDraftWith(sb(), d);
 }
 
 export async function refreshJobStatus(jobId: string) {
-  const s = sb();
-  const { data: job } = await s.from("jobs").select("delivery_status").eq("id", jobId).single();
-  if (!job || job.delivery_status === "cancelled") return;
-  const { data: stops } = await s.from("stops").select("kind, status").eq("job_id", jobId);
-  const list = stops || [];
-  const drops = list.filter((x: any) => x.kind === "dropoff");
-  const picks = list.filter((x: any) => x.kind === "pickup");
-  let status = "upcoming";
-  if (drops.length && drops.every((x: any) => x.status === "done")) status = "delivered";
-  else if (picks.length && picks.every((x: any) => x.status === "done")) status = "picked_up";
-  else if (!list.length) status = job.delivery_status;
-  if (status !== job.delivery_status) await s.from("jobs").update({ delivery_status: status }).eq("id", jobId);
+  return refreshJobStatusWith(sb(), jobId);
 }
 
-export async function setStopDone(stopId: string, jobId: string, done: boolean) {
+/**
+ * Marks a stop done / not done. For jobs from a customer's Google Doc, the job's lines in the doc are
+ * crossed out once everything is delivered (and un-crossed on Undo). Returns a note for the driver, if any.
+ */
+export async function setStopDone(stopId: string, jobId: string, done: boolean): Promise<string | null> {
   await sb().from("stops").update({ status: done ? "done" : "pending", completed_at: done ? new Date().toISOString() : null }).eq("id", stopId);
-  await refreshJobStatus(jobId);
+  const r = await refreshJobStatus(jobId);
+  if (r?.source !== "gdoc") return null;
+  try {
+    const res = await fetch("/api/gdoc/strike", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jobId }) });
+    const j = await res.json();
+    return j.message || null;
+  } catch {
+    return "Couldn't reach the Google Doc. It will be crossed out next time.";
+  }
 }
 
 // ---------- Photos ----------
@@ -232,6 +128,17 @@ export async function textPhoto(photoIds: string | string[]): Promise<{ ok: bool
     return { ok: !!j.ok, message: j.message || (j.ok ? "Photo texted" : "Photo text failed") };
   } catch {
     return { ok: false, message: "No connection. Photo saved — tap Resend later." };
+  }
+}
+
+/** Sends the "delivered" text for a stop without a photo. */
+export async function textDelivered(stopId: string): Promise<{ ok: boolean; message: string }> {
+  try {
+    const r = await fetch("/api/send-photo", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ stopId }) });
+    const j = await r.json();
+    return { ok: !!j.ok, message: j.message || (j.ok ? "Text sent" : "Text failed") };
+  } catch {
+    return { ok: false, message: "No connection. Marked delivered — tap Resend on the job later." };
   }
 }
 
