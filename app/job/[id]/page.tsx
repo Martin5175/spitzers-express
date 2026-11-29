@@ -6,6 +6,7 @@ import Shell, { Sheet, toast } from "@/components/Shell";
 import PhotoButton from "@/components/PhotoButton";
 import DeliverButton from "@/components/DeliverButton";
 import PaymentSheet from "@/components/PaymentSheet";
+import EditPaymentSheet from "@/components/EditPaymentSheet";
 import { sb } from "@/lib/supabase-browser";
 import { draftPatternKey, loadContacts, loadJobs, photoUrls, savePreferredPrice, setStopDone, textDelivered, textPhoto } from "@/lib/data";
 import type { Contact, JobFull } from "@/lib/types";
@@ -49,6 +50,7 @@ export default function JobPage() {
   const [extraOpen, setExtraOpen] = useState(false);
   const [custom, setCustom] = useState({ label: "", amount: "" });
   const [viewer, setViewer] = useState<string | null>(null);
+  const [editPay, setEditPay] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     const [[j], c, ph, ex, pr, al] = await Promise.all([
@@ -84,14 +86,6 @@ export default function JobPage() {
   }
   async function removeExtra(x: Extra) {
     await sb().from("job_extras").delete().eq("id", x.id);
-    load();
-  }
-  async function removePayment(a: Alloc) {
-    if (!confirm(`Remove this ${money(a.amount)} payment?`)) return;
-    // remove just this job's share; delete the payment if nothing else uses it
-    await sb().from("payment_allocations").delete().eq("id", a.id);
-    const { count } = await sb().from("payment_allocations").select("id", { count: "exact", head: true }).eq("payment_id", a.payments.id);
-    if (!count) await sb().from("payments").delete().eq("id", a.payments.id);
     load();
   }
   async function toggleInvoice() {
@@ -222,13 +216,13 @@ export default function JobPage() {
 
       <div className="h2">Payment</div>
       {allocs.map((a) => (
-        <div key={a.id} className="card row" style={{ marginTop: 8 }}>
+        <button key={a.id} className="list-item" style={{ marginTop: 8 }} onClick={() => setEditPay(a.payments.id)}>
           <div className="grow">
             <b>{money(a.amount)}</b> {a.payments.method && <span className="tag grey">{a.payments.method}</span>}
             <div className="muted small">{niceDate(a.payments.received_on)}{Number(a.payments.amount) !== Number(a.amount) ? ` · part of ${money(a.payments.amount)}` : ""}{a.payments.note ? ` · ${a.payments.note}` : ""}</div>
           </div>
-          <button className="btn sm ghost" onClick={() => removePayment(a)}>Remove</button>
-        </div>
+          <span className="btn sm ghost">Edit</span>
+        </button>
       ))}
       {(m?.balance || 0) > 0 && <button className="btn primary block xl" style={{ marginTop: 10 }} onClick={() => setPayOpen(true)}>💵 Mark paid</button>}
 
@@ -261,6 +255,7 @@ export default function JobPage() {
         <button className="btn primary block" style={{ marginTop: 10 }} disabled={!custom.label || !custom.amount} onClick={() => addExtra(custom.label, Number(custom.amount))}>Add</button>
       </Sheet>
 
+      <EditPaymentSheet paymentId={editPay} onClose={() => setEditPay(null)} onSaved={load} />
       <PaymentSheet open={payOpen} onClose={() => setPayOpen(false)} onSaved={load} customerId={job.customer_id} customerName={cust?.name || ""} jobId={job.id} jobBalance={m?.balance || 0} />
 
       {viewer && (

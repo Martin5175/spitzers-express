@@ -185,3 +185,23 @@ textarea.input { min-height: 80px; resize: vertical; }
 .legal h2 { font-size: 20px; font-weight: 800; margin: 28px 0 8px; }
 .legal p, .legal li { font-size: 17px; line-height: 1.55; }
 .legal ul { padding-left: 22px; }
+
+/* Money welcome screen */
+.hero { background: linear-gradient(135deg, var(--orange) 0%, #f7883f 100%); color: #111; border-radius: 18px; padding: 18px 16px; margin-top: 14px; }
+.hero h2 { margin: 0; font-size: 26px; font-weight: 900; }
+.hero p { margin: 4px 0 0; font-weight: 600; font-size: 16px; }
+.hero-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 14px; }
+.hero-stats div { background: rgba(255, 255, 255, .9); border-radius: 12px; padding: 10px 6px; text-align: center; min-width: 0; }
+.hero-stats b { display: block; font-size: 21px; font-weight: 900; overflow-wrap: anywhere; }
+.hero-stats span { font-size: 12px; color: var(--muted); font-weight: 700; }
+.tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.tile { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; background: #fff; border: 1.5px solid var(--line); border-radius: var(--radius); padding: 14px; min-height: 132px; cursor: pointer; min-width: 0; }
+.tile:active { transform: scale(.98); }
+.tile .ic { font-size: 26px; width: 48px; height: 48px; border-radius: 12px; background: var(--cream); display: grid; place-items: center; }
+.tile b { font-size: 17px; font-weight: 800; margin-top: 8px; }
+.tile span:not(.ic):not(.badge) { font-size: 14px; color: var(--muted); line-height: 1.25; }
+.tile .badge { position: absolute; top: 10px; right: 10px; background: var(--orange); color: #fff; font-weight: 900; font-size: 13px; border-radius: 999px; padding: 2px 9px; }
+.chips.scroll { flex-wrap: nowrap; overflow-x: auto; margin-left: -16px; margin-right: -16px; padding: 0 16px 4px; scrollbar-width: none; }
+.chips.scroll::-webkit-scrollbar { display: none; }
+.chips.scroll .chip { flex-shrink: 0; white-space: nowrap; }
+button.list-item { font: inherit; color: inherit; }

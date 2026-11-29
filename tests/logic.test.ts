@@ -228,3 +228,19 @@ test("google sheet rows", () => {
   assert.equal(rows[2].ai, "Date: 12/2 | Address: 4014 18th Ave | Notes: 2 boxes");
   assert.deepEqual(rows[2].sheet, { sheetId: 7, row: 3, cols: 3 });
 });
+
+import { reallocate } from "../lib/money.ts";
+
+test("editing a payment re-splits it: same jobs first, then oldest", () => {
+  const open = [
+    { job_id: "old", job_date: "2026-11-01", balance: 20 },
+    { job_id: "paid", job_date: "2026-11-10", balance: 35 },
+    { job_id: "new", job_date: "2026-11-20", balance: 15 },
+  ];
+  // $35 payment that paid job "paid" is raised to $60
+  assert.deepEqual(reallocate(60, ["paid"], open), { allocations: [{ job_id: "paid", amount: 35 }, { job_id: "old", amount: 20 }, { job_id: "new", amount: 5 }], leftover: 0 });
+  // lowered to $10: stays on the same job
+  assert.deepEqual(reallocate(10, ["paid"], open), { allocations: [{ job_id: "paid", amount: 10 }], leftover: 0 });
+  // more than everything owed: extra is credit
+  assert.equal(reallocate(100, ["paid"], open).leftover, 30);
+});
