@@ -205,3 +205,8 @@ textarea.input { min-height: 80px; resize: vertical; }
 .chips.scroll::-webkit-scrollbar { display: none; }
 .chips.scroll .chip { flex-shrink: 0; white-space: nowrap; }
 button.list-item { font: inherit; color: inherit; }
+
+/* Way back to a voice memo in progress, shown above the bottom bar */
+.memo-pill { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(var(--nav-h) + 12px + env(safe-area-inset-bottom)); z-index: 30; display: flex; align-items: center; gap: 10px; width: min(calc(100% - 32px), 560px); background: var(--charcoal); color: #fff; border-radius: 999px; padding: 12px 18px; font-size: 16px; font-weight: 600; box-shadow: 0 6px 20px rgba(0,0,0,.25); }
+.memo-pill b { margin-left: auto; color: #ffd27a; white-space: nowrap; }
+.app.has-pill { padding-bottom: calc(var(--nav-h) + 90px + env(safe-area-inset-bottom)); }
