@@ -2,6 +2,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
+import { getParts, getPending } from "@/lib/memoStore";
 
 const NAV = [
   { href: "/", label: "Today", ic: "🚚" },
@@ -19,6 +20,15 @@ export default function Shell({ title, back, children, headerExtra, headerRight 
   const path = usePathname();
   const router = useRouter();
   const [msg, setMsg] = useState<string | null>(null);
+  const [memo, setMemo] = useState({ parts: 0, review: 0 });
+  // A voice memo in progress (or jobs from one waiting to be checked): show a way back to it on every screen
+  useEffect(() => {
+    if (path.startsWith("/voice")) return;
+    const look = () => Promise.all([getParts(), getPending()]).then(([p, r]) => setMemo({ parts: p.length, review: r?.drafts?.length ? r.drafts.length - r.idx : 0 })).catch(() => {});
+    look();
+    window.addEventListener("memo-changed", look);
+    return () => window.removeEventListener("memo-changed", look);
+  }, [path]);
   useEffect(() => {
     let t: ReturnType<typeof setTimeout>;
     const h = (e: Event) => { setMsg((e as CustomEvent).detail); clearTimeout(t); t = setTimeout(() => setMsg(null), 3500); };
@@ -27,7 +37,7 @@ export default function Shell({ title, back, children, headerExtra, headerRight 
   }, []);
   const active = (href: string) => (href === "/" ? path === "/" : href === "/new" ? path.startsWith("/new") || path.startsWith("/voice") : path.startsWith(href));
   return (
-    <div className="app">
+    <div className={"app" + (!path.startsWith("/voice") && (memo.review > 0 || memo.parts > 0) ? " has-pill" : "")}>
       <header className="top">
         <div className="top-row">
           {back ? (
@@ -54,6 +64,13 @@ export default function Shell({ title, back, children, headerExtra, headerRight 
           ))}
         </div>
       </nav>
+      {!path.startsWith("/voice") && (memo.review > 0 || memo.parts > 0) && (
+        <Link href="/voice" className="memo-pill">
+          {memo.review > 0
+            ? <>📝 {memo.review} job{memo.review > 1 ? "s" : ""} from your memo to check <b>Continue ›</b></>
+            : <>🎤 Your memo is paused · {memo.parts} part{memo.parts > 1 ? "s" : ""} <b>Continue ›</b></>}
+        </Link>
+      )}
       {msg && <div className="toast">{msg}</div>}
     </div>
   );
