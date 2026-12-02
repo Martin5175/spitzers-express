@@ -210,3 +210,17 @@ button.list-item { font: inherit; color: inherit; }
 .memo-pill { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(var(--nav-h) + 12px + env(safe-area-inset-bottom)); z-index: 30; display: flex; align-items: center; gap: 10px; width: min(calc(100% - 32px), 560px); background: var(--charcoal); color: #fff; border-radius: 999px; padding: 12px 18px; font-size: 16px; font-weight: 600; box-shadow: 0 6px 20px rgba(0,0,0,.25); }
 .memo-pill b { margin-left: auto; color: #ffd27a; white-space: nowrap; }
 .app.has-pill { padding-bottom: calc(var(--nav-h) + 90px + env(safe-area-inset-bottom)); }
+
+/* Box scanning (Gemsli) */
+.scan-cam { position: relative; background: #111; border-radius: var(--radius); overflow: hidden; height: 52vh; min-height: 280px; }
+.scan-cam video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.scan-flash { position: absolute; inset: 0; background: #fff; opacity: .7; pointer-events: none; }
+.scan-shutter { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); width: 78px; height: 78px; border-radius: 50%; border: 6px solid #fff; background: var(--orange); box-shadow: 0 2px 12px rgba(0,0,0,.4); cursor: pointer; }
+.scan-shutter:active { transform: translateX(-50%) scale(.92); }
+.box-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(52px, 1fr)); gap: 6px; }
+.box-chip { height: 48px; border-radius: 10px; border: 2px solid var(--line); background: #fff; font-weight: 800; font-size: 20px; cursor: pointer; }
+.box-chip.on { background: var(--green-bg); border-color: var(--green); color: var(--green); }
+.box-nums { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.box-nums span { min-width: 30px; padding: 2px 6px; border-radius: 7px; border: 1.5px solid var(--line); background: #fff; font-weight: 700; font-size: 15px; text-align: center; }
+.box-nums span.in { border-color: var(--blue); color: var(--blue); }
+.box-nums span.out { border-color: var(--green); background: var(--green-bg); color: var(--green); }
