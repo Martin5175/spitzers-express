@@ -178,6 +178,29 @@ The caller's own number shows on the phone that rings. If nobody answers in abou
 
 ---
 
+## 10. Update 4: Gemsli books deliveries, box labels, box scanning
+
+Gemsli enters deliveries in its own system. Spitzer's Express gives back a label for every box, which Gemsli prints on its Zebra 4×6 printer. The driver scans the boxes at pickup and at delivery, and Gemsli's server is told when each delivery is picked up, arriving soon and delivered.
+
+1. In Supabase → **SQL Editor → New query**, paste all of `supabase/update-4-gemsli.sql` and click **Run**.
+2. In Vercel, add these and redeploy:
+   ```
+   GEMSLI_API_KEY          a long random password for Gemsli, e.g. 40 random letters and numbers
+   GEMSLI_WEBHOOK_URL      the address on Gemsli's server that gets status updates (Gemsli gives you this)
+   GEMSLI_WEBHOOK_SECRET   another long random password, shared with Gemsli, to sign the updates
+   PUBLIC_APP_URL          the app's address, e.g. https://spitzers-express.vercel.app (if not there already)
+   ```
+   Optional: `GEMSLI_PICKUP_ADDRESS` (Gemsli's pickup address, if it isn't saved on the Gemsli customer), `GEMSLI_CUSTOMER_NAME` (if the customer is saved under a different name than "Gemsli").
+3. Send Gemsli's developer `docs/gemsli-api.md`, the app's address, `GEMSLI_API_KEY` and `GEMSLI_WEBHOOK_SECRET`. Send the keys privately, not in a group chat.
+4. So status updates that didn't go through are retried even when the app is closed, set up the 5-minute **cron-job.org** call to `/api/cron/inbox` described under "Google Doc / Google Sheet jobs" above (skip if it's already set up).
+
+How it works:
+- Every delivery Gemsli books for a day lands on **one job** for Gemsli that day: one pickup at Gemsli, and a drop-off per address. The job's price is all of Gemsli's prices added up; Gemsli's price is used as is.
+- The first time Gemsli books, the app makes a **Gemsli** customer if there isn't one, with photo texts turned off (Gemsli tells its own customers). Save Gemsli's pickup address on that customer.
+- Gemsli can book days ahead. Those deliveries show on that day in **Today**.
+- Each label has a **huge box number** (counted 1, 2, 3 … through the whole day), a **black shape for the day** (circle Sun, square Mon, triangle Tue, diamond Wed, star Thu, hexagon Fri), the address, and a **QR code**.
+- Reading photos uses the same OpenAI key as voice memos (about a tenth of a cent per photo without a QR code). Photos where the phone finds the QR code don't cost anything.
+
 ## How he uses it day to day
 
 - **🚚 Today:** all stops for the day, split into Monroe / Monsey / Borough Park / Williamsburg, each with an **Open in Google Maps** button. Tap **📍 Best order from where I am** to sort them quickest-first with live traffic. Tap **✓ Picked up** at a pickup. At a drop-off, tap **✓ Delivered** and choose **📷 Take photo** (texted with the photo) or **💬 Send text without photo**. Use the ↑ ↓ arrows to change the order by hand.
@@ -185,6 +208,7 @@ The caller's own number shows on the phone that rings. If nobody answers in abou
 - **🎤 Voice:** tap the mic and say the jobs, or tap **📋 Paste a WhatsApp message**. Check each one and tap **Looks good**. Yellow boxes are guesses from past trips that he didn't say in the memo.
 - **👥 Customers:** phone numbers, usual trips, saved prices, what they owe, and who gets the photo text.
 - **💵 Money:** today's totals, who owes money, record a payment (one payment can cover many jobs), and send invoices.
+- **📦 Gemsli boxes:** at Gemsli, open the pickup (on **Today** or in the job) and tap **📷 Scan boxes in**. The camera stays open: tap the orange button for each label, one after the other, without waiting. Each photo is read while he takes the next. The top shows **14 of 20** and which numbers are missing. When all boxes are scanned, the pickup is marked done by itself. A box for another day or another address gets a warning and a buzz. If a photo won't read, tap the box number in the grid or type it. At each drop-off, tap **📷 Scan boxes**, then **✓ Delivered** as usual. Opening an area's route in Google Maps tells Gemsli those deliveries are arriving soon.
 
 ## Optional: better address suggestions (Google)
 

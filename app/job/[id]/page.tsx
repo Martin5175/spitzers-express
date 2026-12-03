@@ -8,7 +8,8 @@ import DeliverButton from "@/components/DeliverButton";
 import PaymentSheet from "@/components/PaymentSheet";
 import EditPaymentSheet from "@/components/EditPaymentSheet";
 import { sb } from "@/lib/supabase-browser";
-import { draftPatternKey, loadContacts, loadJobs, photoUrls, savePreferredPrice, setStopDone, textDelivered, textPhoto } from "@/lib/data";
+import { draftPatternKey, loadBoxes, loadContacts, loadJobs, photoUrls, savePreferredPrice, setStopDone, textDelivered, textPhoto, type BoxInfo } from "@/lib/data";
+import { missingNumbers, numberRanges } from "@/lib/shipments-core";
 import type { Contact, JobFull } from "@/lib/types";
 import { money } from "@/lib/money";
 import { niceDate } from "@/lib/dates";
@@ -51,16 +52,19 @@ export default function JobPage() {
   const [custom, setCustom] = useState({ label: "", amount: "" });
   const [viewer, setViewer] = useState<string | null>(null);
   const [editPay, setEditPay] = useState<string | null>(null);
+  const [boxes, setBoxes] = useState<BoxInfo[]>([]);
 
   const load = useCallback(async () => {
-    const [[j], c, ph, ex, pr, al] = await Promise.all([
+    const [[j], c, ph, ex, pr, al, bx] = await Promise.all([
       loadJobs({ ids: [id] }),
       loadContacts(),
       sb().from("photos").select("*").eq("job_id", id).order("created_at"),
       sb().from("job_extras").select("*").eq("job_id", id),
       sb().from("extra_presets").select("*").order("sort"),
       sb().from("payment_allocations").select("id, amount, payments(id, method, received_on, amount, note)").eq("job_id", id),
+      loadBoxes([id]),
     ]);
+    setBoxes(bx);
     setJob(j || null);
     setContacts(Object.fromEntries(c.map((x) => [x.id, x])));
     const p = (ph.data || []) as Photo[];
@@ -130,9 +134,21 @@ export default function JobPage() {
         {job.invoice_requested && <span className="tag grey">{job.invoice_id ? "Invoiced" : "Invoice wanted"}</span>}
         {job.source === "gdoc" && <span className="tag grey">📄 From Google Doc</span>}
         {job.source === "whatsapp" && <span className="tag grey">💬 From WhatsApp</span>}
+        {job.source === "api" && <span className="tag grey">🔗 Booked by {cust?.name || "Gemsli"}</span>}
         <span className="muted small" style={{ marginLeft: "auto" }}>{niceDate(job.job_date)}</span>
       </div>
-      {job.description && <div className="card" style={{ marginTop: 12 }}>📦 {job.description}</div>}
+      {job.description && !boxes.length && <div className="card" style={{ marginTop: 12 }}>📦 {job.description}</div>}
+      {boxes.length > 0 && (() => {
+        const notIn = missingNumbers(boxes, "in");
+        const out = boxes.filter((b) => b.scanned_out_at).length;
+        return (
+          <div className="card" style={{ marginTop: 12 }}>
+            <div className="row"><b className="grow">📦 {boxes.length} box{boxes.length > 1 ? "es" : ""}</b><span className="muted small">{boxes.length - notIn.length} picked up · {out} delivered</span></div>
+            {notIn.length > 0 && notIn.length < boxes.length && <div className="small" style={{ color: "var(--red)", marginTop: 4 }}>Not scanned at pickup: {numberRanges(notIn)}</div>}
+            {notIn.length > 0 && <Link href={`/scan?job=${job.id}&mode=in`} className="btn primary block" style={{ marginTop: 10 }}>📷 Scan boxes in (pickup)</Link>}
+          </div>
+        );
+      })()}
       {cust?.phone && (
         <a className="btn block" style={{ marginTop: 10 }} href={`tel:${cust.phone}`}>📞 Call {cust.name}</a>
       )}
@@ -154,6 +170,11 @@ export default function JobPage() {
             {s.area && <div className="muted small">Route: {s.area}</div>}
             {s.instructions && <div className="small" style={{ marginTop: 4 }}>📌 {s.instructions}</div>}
             {tel && <a href={`tel:${tel}`} className="link">📞 {tel}</a>}
+            {(() => {
+              const mine = s.kind === "pickup" ? boxes : boxes.filter((b) => b.shipments.stop_id === s.id);
+              if (!mine.length || (s.kind === "pickup" && mine.length > 40)) return null;
+              return <div className="box-nums">{mine.map((b) => <span key={b.id} className={b.scanned_out_at ? "out" : b.scanned_in_at ? "in" : ""}>{b.number}</span>)}</div>;
+            })()}
             {sp.length > 0 && (
               <div className="photos">
                 {sp.map((p) => urls[p.path] && <img key={p.id} src={urls[p.path]} alt="Delivery" onClick={() => setViewer(p.id)} />)}
@@ -178,7 +199,17 @@ export default function JobPage() {
             <div style={{ marginTop: 10 }}>
               {s.status === "pending" ? (
                 s.kind === "dropoff" ? (
-                  <DeliverButton jobId={job.id} stopId={s.id} onDone={load} />
+                  <>
+                    {boxes.some((b) => b.shipments.stop_id === s.id) && (
+                      <Link href={`/scan?job=${job.id}&mode=out&stop=${s.id}`} className="btn primary block" style={{ marginBottom: 8 }}>📷 Scan boxes out ({missingNumbers(boxes.filter((b) => b.shipments.stop_id === s.id), "out").length} left)</Link>
+                    )}
+                    <DeliverButton jobId={job.id} stopId={s.id} onDone={load} />
+                  </>
+                ) : boxes.length ? (
+                  <div className="btn-row">
+                    <Link href={`/scan?job=${job.id}&mode=in`} className="btn primary block">📷 Scan boxes in</Link>
+                    <button className="btn block" onClick={async () => { await setStopDone(s.id, job.id, true); toast("Picked up ✓"); load(); }}>✓ Picked up</button>
+                  </div>
                 ) : (
                   <button className="btn primary block" onClick={async () => { await setStopDone(s.id, job.id, true); toast("Picked up ✓"); load(); }}>✓ Picked up</button>
                 )

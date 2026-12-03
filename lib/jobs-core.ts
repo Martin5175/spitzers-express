@@ -90,7 +90,9 @@ export async function saveDraftWith(s: SupabaseClient, d: Draft): Promise<string
   };
   let jobId = d.id;
   if (jobId) {
-    const { error } = await s.from("jobs").update(row).eq("id", jobId);
+    // an edit keeps where the job came from (Google Doc, Gemsli…) unless told otherwise
+    const { source: _keep, ...edit } = row;
+    const { error } = await s.from("jobs").update(d.source ? row : edit).eq("id", jobId);
     if (error) throw error;
   } else {
     const { data, error } = await s.from("jobs").insert(row).select("id").single();

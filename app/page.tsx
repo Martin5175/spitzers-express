@@ -5,7 +5,8 @@ import { useRouter, useSearchParams } from "next/navigation";
 import Shell, { toast } from "@/components/Shell";
 import DeliverButton from "@/components/DeliverButton";
 import { sb } from "@/lib/supabase-browser";
-import { loadContacts, loadJobs, setStopDone } from "@/lib/data";
+import { arrivingSoon, loadBoxes, loadContacts, loadJobs, setStopDone, type BoxInfo } from "@/lib/data";
+import { missingNumbers, numberRanges } from "@/lib/shipments-core";
 import type { Contact, JobFull, Stop } from "@/lib/types";
 import { AREAS } from "@/lib/areas";
 import { mapsLinks } from "@/lib/maps";
@@ -27,10 +28,13 @@ function Today() {
   const [loading, setLoading] = useState(true);
   const [leftover, setLeftover] = useState<string[]>([]);
   const [showDone, setShowDone] = useState(false);
+  const [boxes, setBoxes] = useState<BoxInfo[]>([]);
 
   const load = useCallback(async () => {
     const [j, c] = await Promise.all([loadJobs({ date }), loadContacts()]);
     setJobs(j.filter((x) => x.delivery_status !== "cancelled"));
+    const api = j.filter((x) => x.source === "api" && x.delivery_status !== "cancelled").map((x) => x.id);
+    setBoxes(api.length ? await loadBoxes(api) : []);
     setContacts(Object.fromEntries(c.map((x) => [x.id, x])));
     setLoading(false);
     if (date === todayISO()) {
@@ -222,7 +226,8 @@ function Today() {
               )}
               {sortNote[g.area] && <div className="muted small" style={{ marginTop: 6 }}>{sortNote[g.area]}</div>}
               {links.map((l, i) => (
-                <a key={i} href={l} target="_blank" rel="noreferrer" className="btn dark block" style={{ marginTop: 10 }}>
+                <a key={i} href={l} target="_blank" rel="noreferrer" className="btn dark block" style={{ marginTop: 10 }}
+                  onClick={() => arrivingSoon(g.stops.filter((r) => r.kind === "dropoff" && r.job.source === "api").map((r) => r.id))}>
                   🗺️ Open {g.area} route{links.length > 1 ? ` (part ${i + 1})` : ""} in Google Maps
                 </a>
               ))}
@@ -245,7 +250,7 @@ function Today() {
                         <div className="stop-addr">{r.address_text || <span className="muted">No address</span>}</div>
                         {r.job.customer_id && r.contact_id && r.contact_id !== r.job.customer_id && <div className="muted small">for {name(r.job.customer_id)}</div>}
                         {r.instructions && <div className="small" style={{ marginTop: 4 }}>📌 {r.instructions}</div>}
-                        {r.job.description && <div className="muted small">📦 {r.job.description}</div>}
+                        {r.job.description && r.job.source !== "api" && <div className="muted small">📦 {r.job.description}</div>}
                       </Link>
                     </div>
                     <div className="order">
@@ -253,6 +258,17 @@ function Today() {
                       <button onClick={() => move(r, 1)} disabled={i === g.stops.length - 1} aria-label="Move down">↓</button>
                     </div>
                   </div>
+                  {(() => {
+                    if (r.job.source !== "api") return null;
+                    const mine = boxes.filter((b) => b.job_id === r.job_id && (r.kind === "pickup" || b.shipments.stop_id === r.id));
+                    if (!mine.length) return null;
+                    const left = missingNumbers(mine, r.kind === "pickup" ? "in" : "out");
+                    return (
+                      <Link href={`/scan?job=${r.job_id}&mode=${r.kind === "pickup" ? "in" : "out"}${r.kind === "dropoff" ? `&stop=${r.id}` : ""}`} className="btn primary block" style={{ marginTop: 10 }}>
+                        📷 Scan {r.kind === "pickup" ? `${mine.length} boxes in` : `box${mine.length > 1 ? "es" : ""} ${numberRanges(mine.map((b) => b.number))}`}{left.length < mine.length ? ` (${left.length} left)` : ""}
+                      </Link>
+                    );
+                  })()}
                   <div style={{ marginTop: 10 }} className={tel ? "btn-row" : ""}>
                     {r.kind === "pickup" ? (
                       <button className="btn primary block" onClick={() => pickedUp(r)}>✓ Picked up</button>
