@@ -1,20 +1,67 @@
-// Server only: Gemsli sends deliveries through the API, gets labels back, and is told when the status changes.
-import { createHmac, timingSafeEqual } from "node:crypto";
+// Server only: API customers (Gemsli and later ones) send deliveries through the API,
+// get labels and tracking numbers back, and are told when the status changes.
+import { createHmac } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { detectArea } from "./areas";
 import { labelsZpl, type LabelBox } from "./labels";
 import { refreshJobStatusWith } from "./jobs-core";
-import { missingNumbers, newBoxCode, shipmentStatus, type ShipmentInput, type ShipmentStatus } from "./shipments-core";
+import { cleanTrackingNumber, missingNumbers, newBoxCode, shipmentStatus, type ShipmentInput, type ShipmentStatus } from "./shipments-core";
+import { looksLikeApiKey, sameText, sha256 } from "./apiKeys";
 
+/** The name of the first API customer, whose key can also be set in Vercel (GEMSLI_API_KEY). */
 export const GEMSLI_NAME = () => process.env.GEMSLI_CUSTOMER_NAME || "Gemsli";
 
-/** Checks the "Authorization: Bearer <key>" header against GEMSLI_API_KEY. */
-export function apiKeyOk(req: Request): boolean {
-  const want = process.env.GEMSLI_API_KEY;
-  const got = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "");
-  if (!want || !got) return false;
-  const a = Buffer.from(want), b = Buffer.from(got);
-  return a.length === b.length && timingSafeEqual(a, b);
+export type ApiClient = {
+  id: string; name: string; contact_id: string; login_emails: string[]; pickup_address: string | null;
+  webhook_url: string | null; webhook_secret: string | null; uses_env_settings: boolean; created_at: string;
+};
+
+/**
+ * Who is calling, from the "Authorization: Bearer <key>" header:
+ * a key the customer made in the client portal, or GEMSLI_API_KEY from Vercel.
+ */
+export async function clientFromRequest(s: SupabaseClient, req: Request): Promise<ApiClient | null> {
+  const got = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "").trim();
+  if (!got) return null;
+  if (looksLikeApiKey(got)) {
+    const { data } = await s.from("api_keys").select("id, revoked_at, api_clients(*)").eq("key_hash", sha256(got)).maybeSingle();
+    if (!data || data.revoked_at || !data.api_clients) return null;
+    s.from("api_keys").update({ last_used_at: new Date().toISOString() }).eq("id", data.id).then(() => {}, () => {});
+    return data.api_clients as unknown as ApiClient;
+  }
+  const env = process.env.GEMSLI_API_KEY;
+  if (env && sameText(env, got)) return envClient(s);
+  return null;
+}
+
+/** The customer whose key is GEMSLI_API_KEY. Its customer record and API customer are made the first time. */
+export async function envClient(s: SupabaseClient): Promise<ApiClient> {
+  const contact = await gemsliContact(s);
+  const { data } = await s.from("api_clients").select("*").eq("contact_id", contact.id).maybeSingle();
+  if (data) {
+    if (!data.uses_env_settings) await s.from("api_clients").update({ uses_env_settings: true }).eq("id", data.id);
+    return { ...data, uses_env_settings: true } as ApiClient;
+  }
+  const { data: made, error } = await s.from("api_clients").insert({ name: contact.name, contact_id: contact.id, uses_env_settings: true }).select("*").single();
+  if (error) {
+    const again = await s.from("api_clients").select("*").eq("contact_id", contact.id).maybeSingle(); // made at the same moment
+    if (again.data) return again.data as ApiClient;
+    throw error;
+  }
+  return made as ApiClient;
+}
+
+export async function clientForContact(s: SupabaseClient, contactId: string | null): Promise<ApiClient | null> {
+  if (!contactId) return null;
+  const { data } = await s.from("api_clients").select("*").eq("contact_id", contactId).maybeSingle();
+  return (data as ApiClient) || null;
+}
+
+/** Where this customer's status updates go, and the secret to sign them. */
+export function webhookOf(c: ApiClient): { url: string; secret: string | null } | null {
+  if (c.webhook_url) return { url: c.webhook_url, secret: c.webhook_secret };
+  if (c.uses_env_settings && process.env.GEMSLI_WEBHOOK_URL) return { url: process.env.GEMSLI_WEBHOOK_URL, secret: process.env.GEMSLI_WEBHOOK_SECRET || null };
+  return null;
 }
 
 export function appUrl(req?: Request): string {
@@ -22,15 +69,20 @@ export function appUrl(req?: Request): string {
   return base.replace(/\/$/, "");
 }
 
+/** Where tracking links point: TRACKING_BASE_URL (e.g. https://www.spitzersexpress.com) if set, else the app. */
+export function trackingBase(base: string): string {
+  return (process.env.TRACKING_BASE_URL || base).replace(/\/$/, "");
+}
+
 export type ShipmentRow = {
   id: string; customer_id: string | null; job_id: string; stop_id: string | null; reference: string; delivery_date: string;
   recipient_name: string; recipient_phone: string | null; address: string; area: string | null; instructions: string | null; notes: string | null;
   price: number; box_count: number; status: ShipmentStatus; arriving_soon_at: string | null; picked_up_at: string | null;
-  delivered_at: string | null; cancelled_at: string | null; created_at: string;
+  delivered_at: string | null; cancelled_at: string | null; created_at: string; tracking_number: string;
 };
 export type BoxRow = { id: string; shipment_id: string; job_id: string; number: number; box_of: number; code: string; scanned_in_at: string | null; scanned_out_at: string | null };
 
-/** Gemsli's customer record. Made the first time if it isn't there (photo texts off: Gemsli tells its own customers). */
+/** The customer record for GEMSLI_CUSTOMER_NAME. Made the first time if it isn't there (photo texts off: Gemsli tells its own customers). */
 export async function gemsliContact(s: SupabaseClient): Promise<{ id: string; name: string }> {
   const name = GEMSLI_NAME();
   const { data: found } = await s.from("contacts").select("id, name, aliases").limit(5000);
@@ -42,18 +94,19 @@ export async function gemsliContact(s: SupabaseClient): Promise<{ id: string; na
   return data as any;
 }
 
-/** The day's Gemsli job, with its pickup. Made if there isn't one yet; brought back if it was cancelled. */
-async function dayJob(s: SupabaseClient, customer: { id: string }, date: string): Promise<string> {
+/** The customer's job for the day, with its pickup. Made if there isn't one yet; brought back if it was cancelled. */
+async function dayJob(s: SupabaseClient, client: ApiClient, date: string): Promise<string> {
+  const customer = { id: client.contact_id };
   const find = async () => (await s.from("jobs").select("id, delivery_status").eq("customer_id", customer.id).eq("job_date", date).eq("source", "api").maybeSingle()).data;
   let job = await find();
   if (!job) {
-    const { data, error } = await s.from("jobs").insert({ job_date: date, customer_id: customer.id, source: "api", description: "Boxes", notes: `Deliveries booked by ${GEMSLI_NAME()} through the API.` }).select("id, delivery_status").single();
+    const { data, error } = await s.from("jobs").insert({ job_date: date, customer_id: customer.id, source: "api", description: "Boxes", notes: `Deliveries booked by ${client.name} through the API.` }).select("id, delivery_status").single();
     if (error) {
       job = await find(); // made at the same moment by another request
       if (!job) throw error;
     } else {
       job = data;
-      const pickup = process.env.GEMSLI_PICKUP_ADDRESS || (await s.from("addresses").select("line").eq("contact_id", customer.id).order("created_at", { ascending: false }).limit(1)).data?.[0]?.line || null;
+      const pickup = client.pickup_address || (client.uses_env_settings ? process.env.GEMSLI_PICKUP_ADDRESS : null) || (await s.from("addresses").select("line").eq("contact_id", customer.id).order("created_at", { ascending: false }).limit(1)).data?.[0]?.line || null;
       await s.from("stops").insert({ job_id: job.id, seq: 0, kind: "pickup", contact_id: customer.id, address_text: pickup, area: detectArea(pickup), route_order: await nextRouteOrder(s, date) });
     }
   }
@@ -67,17 +120,17 @@ async function nextRouteOrder(s: SupabaseClient, date: string): Promise<number> 
 }
 
 /** A drop-off contact for the person receiving it (reused when the same name and phone come again). */
-async function recipientContact(s: SupabaseClient, name: string, phone: string | null): Promise<string> {
+async function recipientContact(s: SupabaseClient, client: ApiClient, name: string, phone: string | null): Promise<string> {
   let q = s.from("contacts").select("id").ilike("name", name.replace(/[%_]/g, "\\$&"));
   q = phone ? q.eq("phone", phone) : q.is("phone", null);
   const { data } = await q.limit(1);
   if (data && data.length) return data[0].id;
-  const { data: c, error } = await s.from("contacts").insert({ name, phone, notes: `${GEMSLI_NAME()} delivery recipient` }).select("id").single();
+  const { data: c, error } = await s.from("contacts").insert({ name, phone, notes: `${client.name} delivery recipient` }).select("id").single();
   if (error) throw error;
   return c.id;
 }
 
-/** Job price = all of the day's Gemsli deliveries added up. */
+/** Job price = all of the customer's deliveries that day added up. */
 async function refreshJobPrice(s: SupabaseClient, jobId: string) {
   const { data } = await s.from("shipments").select("price").eq("job_id", jobId).neq("status", "cancelled");
   const total = (data || []).reduce((n: number, r: any) => n + Number(r.price), 0);
@@ -85,17 +138,18 @@ async function refreshJobPrice(s: SupabaseClient, jobId: string) {
 }
 
 /**
- * Books a delivery: adds a drop-off to that day's Gemsli job and makes one numbered box per label.
+ * Books a delivery: adds a drop-off to the customer's job for that day and makes one numbered box per label.
  * The same reference twice gives back the first one, so a retry never books it twice.
+ * The database gives it its tracking number.
  */
-export async function createShipment(s: SupabaseClient, input: ShipmentInput): Promise<{ shipment: ShipmentRow; boxes: BoxRow[]; existed: boolean }> {
-  const customer = await gemsliContact(s);
+export async function createShipment(s: SupabaseClient, client: ApiClient, input: ShipmentInput): Promise<{ shipment: ShipmentRow; boxes: BoxRow[]; existed: boolean }> {
+  const customer = { id: client.contact_id };
   const same = await s.from("shipments").select("*").eq("customer_id", customer.id).eq("reference", input.reference).neq("status", "cancelled").maybeSingle();
   if (same.data) return { shipment: same.data as ShipmentRow, boxes: await boxesOf(s, same.data.id), existed: true };
 
-  const jobId = await dayJob(s, customer, input.delivery_date);
+  const jobId = await dayJob(s, client, input.delivery_date);
   const area = detectArea(input.recipient.address);
-  const contactId = await recipientContact(s, input.recipient.name, input.recipient.phone);
+  const contactId = await recipientContact(s, client, input.recipient.name, input.recipient.phone);
   const { data: seqRow } = await s.from("stops").select("seq").eq("job_id", jobId).order("seq", { ascending: false }).limit(1);
   const { data: stop, error: e1 } = await s.from("stops").insert({
     job_id: jobId, seq: (seqRow?.[0]?.seq ?? 0) + 1, kind: "dropoff", contact_id: contactId,
@@ -112,7 +166,7 @@ export async function createShipment(s: SupabaseClient, input: ShipmentInput): P
   }).select("*").single();
   if (e2) {
     await s.from("stops").delete().eq("id", stop.id);
-    if ((e2 as any).code === "23505") return createShipment(s, input); // same reference sent twice at once
+    if ((e2 as any).code === "23505") return createShipment(s, client, input); // same reference sent twice at once
     throw e2;
   }
 
@@ -140,36 +194,43 @@ export async function boxesOf(s: SupabaseClient, shipmentId: string): Promise<Bo
   return (data || []) as BoxRow[];
 }
 
-export async function findShipment(s: SupabaseClient, idOrRef: string): Promise<ShipmentRow | null> {
-  const customer = await gemsliContact(s);
-  const isId = /^[0-9a-f-]{36}$/i.test(idOrRef);
-  let q = s.from("shipments").select("*").eq("customer_id", customer.id);
-  q = isId ? q.eq("id", idOrRef) : q.eq("reference", idOrRef);
-  const { data } = await q.order("created_at", { ascending: false }).limit(1);
-  return (data?.[0] as ShipmentRow) || null;
+/** One of this customer's deliveries, by our id, the tracking number, or the customer's reference. */
+export async function findShipment(s: SupabaseClient, client: ApiClient, key: string): Promise<ShipmentRow | null> {
+  const base = () => s.from("shipments").select("*").eq("customer_id", client.contact_id);
+  const pick = async (q: ReturnType<typeof base>) => ((await q.order("created_at", { ascending: false }).limit(1)).data?.[0] as ShipmentRow) || null;
+  if (/^[0-9a-f-]{36}$/i.test(key)) return pick(base().eq("id", key));
+  const tn = cleanTrackingNumber(key);
+  if (tn) {
+    const hit = await pick(base().eq("tracking_number", tn));
+    if (hit) return hit;
+  }
+  return pick(base().eq("reference", key));
 }
 
-export function labelFor(ship: ShipmentRow, boxes: BoxRow[], base: string): string {
+export function labelFor(ship: ShipmentRow, boxes: BoxRow[], base: string, from: string): string {
   return labelsZpl(boxes.map((b): LabelBox => ({
     number: b.number, boxOf: b.box_of, boxCount: ship.box_count, code: b.code, url: `${base}/b/${b.code}`,
     date: ship.delivery_date, recipientName: ship.recipient_name, address: ship.address, phone: ship.recipient_phone,
-    instructions: ship.instructions, area: ship.area, reference: ship.reference, from: GEMSLI_NAME(),
+    instructions: ship.instructions, area: ship.area, reference: ship.reference, from,
     businessName: "Spitzer's Express", businessPhone: process.env.BUSINESS_PHONE || null,
   })));
 }
 
-/** What Gemsli sees about one delivery (API answers and status updates). */
+/** What the customer sees about one delivery (API answers and status updates). */
 export function shipmentJson(ship: ShipmentRow, boxes: BoxRow[], base: string) {
+  const track = trackingBase(base);
   return {
     id: ship.id,
     reference: ship.reference,
+    tracking_number: ship.tracking_number,
+    tracking_url: `${track}/track/${ship.tracking_number}`,
     status: ship.status,
     delivery_date: ship.delivery_date,
     recipient: { name: ship.recipient_name, phone: ship.recipient_phone, address: ship.address, instructions: ship.instructions },
     area: ship.area,
     price: Number(ship.price),
     boxes_total: ship.box_count,
-    boxes: boxes.map((b) => ({ number: b.number, box_of: b.box_of, code: b.code, scanned_at_pickup: b.scanned_in_at, scanned_at_delivery: b.scanned_out_at })),
+    boxes: boxes.map((b) => ({ number: b.number, box_of: b.box_of, code: b.code, tracking_url: `${track}/b/${b.code}`, scanned_at_pickup: b.scanned_in_at, scanned_at_delivery: b.scanned_out_at })),
     missing_at_pickup: ship.status === "scheduled" ? [] : missingNumbers(boxes, "in"),
     picked_up_at: ship.picked_up_at,
     arriving_soon_at: ship.status === "arriving_soon" || ship.status === "delivered" ? ship.arriving_soon_at : null,
@@ -237,12 +298,13 @@ export async function markArrivingSoon(s: SupabaseClient, stopIds: string[], bas
   return n;
 }
 
-// ---------- Status updates to Gemsli's server ----------
+// ---------- Status updates to the customer's server ----------
 
 export async function queueEvent(s: SupabaseClient, ship: ShipmentRow, boxes: BoxRow[], base: string) {
-  if (!process.env.GEMSLI_WEBHOOK_URL) return;
+  const client = await clientForContact(s, ship.customer_id);
+  if (!client || !webhookOf(client)) return;
   const event = `shipment.${ship.status}`;
-  const { data } = await s.from("webhook_events").insert({ shipment_id: ship.id, event, payload: {} }).select("id, created_at").single();
+  const { data } = await s.from("webhook_events").insert({ shipment_id: ship.id, client_id: client.id, event, payload: {} }).select("id, created_at").single();
   if (!data) return;
   const payload = { id: data.id, event, created_at: data.created_at, shipment: shipmentJson(ship, boxes, base) };
   await s.from("webhook_events").update({ payload }).eq("id", data.id);
@@ -256,33 +318,49 @@ export function sign(body: string, secret: string, timestamp: string): string {
  * Sends waiting status updates, oldest first. One that fails is tried again on the next run
  * (each scan, each delivery, and the 5-minute check), up to 20 times.
  */
+/** Sends one update now. Gives back null if it went through, otherwise what went wrong. */
+export async function postWebhook(hook: { url: string; secret: string | null }, event: string, payload: unknown): Promise<string | null> {
+  const body = JSON.stringify(payload);
+  const ts = String(Math.floor(Date.now() / 1000));
+  try {
+    const r = await fetch(hook.url, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-spitzers-event": event,
+        "x-spitzers-timestamp": ts,
+        ...(hook.secret ? { "x-spitzers-signature": sign(body, hook.secret, ts) } : {}),
+      },
+      body,
+      redirect: "manual",
+      signal: AbortSignal.timeout(8000),
+    });
+    return r.ok ? null : `HTTP ${r.status}`;
+  } catch (e: any) {
+    return e?.message || "no answer";
+  }
+}
+
 export async function flushEvents(s: SupabaseClient, limit = 25): Promise<{ sent: number; failed: number }> {
-  const url = process.env.GEMSLI_WEBHOOK_URL;
-  if (!url) return { sent: 0, failed: 0 };
-  const { data } = await s.from("webhook_events").select("*").eq("status", "pending").order("created_at").limit(limit);
+  const { data } = await s.from("webhook_events").select("*, shipments(customer_id)").eq("status", "pending").order("created_at").limit(limit);
   let sent = 0, failed = 0;
   const blocked = new Set<string>(); // keep each delivery's updates in order
+  const clients = new Map<string, ApiClient | null>();
+  const clientOf = async (ev: any): Promise<ApiClient | null> => {
+    const key = ev.client_id || "contact:" + (ev.shipments?.customer_id || "");
+    if (!clients.has(key)) {
+      const c = ev.client_id
+        ? ((await s.from("api_clients").select("*").eq("id", ev.client_id).maybeSingle()).data as ApiClient | null)
+        : await clientForContact(s, ev.shipments?.customer_id || null);
+      clients.set(key, c);
+    }
+    return clients.get(key)!;
+  };
   for (const ev of data || []) {
     if (ev.shipment_id && blocked.has(ev.shipment_id)) continue;
-    const body = JSON.stringify(ev.payload);
-    const ts = String(Math.floor(Date.now() / 1000));
-    let err: string | null = null;
-    try {
-      const r = await fetch(url, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          "x-spitzers-event": ev.event,
-          "x-spitzers-timestamp": ts,
-          ...(process.env.GEMSLI_WEBHOOK_SECRET ? { "x-spitzers-signature": sign(body, process.env.GEMSLI_WEBHOOK_SECRET, ts) } : {}),
-        },
-        body,
-        signal: AbortSignal.timeout(8000),
-      });
-      if (!r.ok) err = `HTTP ${r.status}`;
-    } catch (e: any) {
-      err = e?.message || "no answer";
-    }
+    const client = await clientOf(ev);
+    const hook = client ? webhookOf(client) : null;
+    const err = hook ? await postWebhook(hook, ev.event, ev.payload) : "No webhook address set";
     const attempts = ev.attempts + 1;
     if (!err) {
       await s.from("webhook_events").update({ status: "sent", attempts, sent_at: new Date().toISOString(), last_error: null }).eq("id", ev.id);

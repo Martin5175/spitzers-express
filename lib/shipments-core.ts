@@ -138,3 +138,33 @@ export function numberRanges(nums: number[]): string {
   }
   return out.join(", ");
 }
+
+// ---------- Tracking ----------
+
+/** "SX" + 12 letters/numbers from CODE_CHARS. The database makes them (new_tracking_number()); this is the same format. */
+export const TRACKING_RE = /^SX[2-9A-HJKMNP-Z]{12}$/;
+
+export function newTrackingNumber(): string {
+  return "SX" + newBoxCode(12);
+}
+
+/** What a customer typed ("sx7kq-4m9t z2hab") as a tracking number, or null if it can't be one. */
+export function cleanTrackingNumber(text: string | null | undefined): string | null {
+  if (!text) return null;
+  const t = String(text).toUpperCase().replace(/[\s-]/g, "");
+  return TRACKING_RE.test(t) ? t : null;
+}
+
+export type TrackingStep = { key: "scheduled" | "picked_up" | "arriving_soon" | "delivered"; label: string; done: boolean; at: string | null };
+
+/** The four steps on the public tracking page, ticked up to where the delivery is now. */
+export function trackingSteps(x: { status: ShipmentStatus; created_at: string; picked_up_at: string | null; arriving_soon_at: string | null; delivered_at: string | null }): TrackingStep[] {
+  const order: ShipmentStatus[] = ["scheduled", "picked_up", "arriving_soon", "delivered"];
+  const reached = x.status === "cancelled" ? -1 : order.indexOf(x.status);
+  return [
+    { key: "scheduled", label: "Scheduled", done: reached >= 0, at: x.created_at },
+    { key: "picked_up", label: "Picked up", done: reached >= 1, at: reached >= 1 ? x.picked_up_at : null },
+    { key: "arriving_soon", label: "Arriving soon", done: reached >= 2, at: reached >= 2 ? x.arriving_soon_at : null },
+    { key: "delivered", label: "Delivered", done: reached >= 3, at: reached >= 3 ? x.delivered_at : null },
+  ];
+}

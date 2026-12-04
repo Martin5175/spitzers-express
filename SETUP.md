@@ -191,7 +191,7 @@ Gemsli enters deliveries in its own system. Spitzer's Express gives back a label
    PUBLIC_APP_URL          the app's address, e.g. https://spitzers-express.vercel.app (if not there already)
    ```
    Optional: `GEMSLI_PICKUP_ADDRESS` (Gemsli's pickup address, if it isn't saved on the Gemsli customer), `GEMSLI_CUSTOMER_NAME` (if the customer is saved under a different name than "Gemsli").
-3. Send Gemsli's developer `docs/gemsli-api.md`, the app's address, `GEMSLI_API_KEY` and `GEMSLI_WEBHOOK_SECRET`. Send the keys privately, not in a group chat.
+3. Send Gemsli's developer `docs/api.md`, the app's address, `GEMSLI_API_KEY` and `GEMSLI_WEBHOOK_SECRET`. Send the keys privately, not in a group chat. (For new API customers, use the client portal in section 11 instead: you don't send keys at all.)
 4. So status updates that didn't go through are retried even when the app is closed, set up the 5-minute **cron-job.org** call to `/api/cron/inbox` described under "Google Doc / Google Sheet jobs" above (skip if it's already set up).
 
 How it works:
@@ -200,6 +200,33 @@ How it works:
 - Gemsli can book days ahead. Those deliveries show on that day in **Today**.
 - Each label has a **huge box number** (counted 1, 2, 3 … through the whole day), a **black shape for the day** (circle Sun, square Mon, triangle Tue, diamond Wed, star Thu, hexagon Fri), the address, and a **QR code**.
 - Reading photos uses the same OpenAI key as voice memos (about a tenth of a cent per photo without a QR code). Photos where the phone finds the QR code don't cost anything.
+
+## 11. Update 5: tracking numbers, tracking page, client portal
+
+Every API delivery gets a **tracking number** (like `SX7KQ4M9TZ2HAB`) and a **public tracking link** the customer's own customers can open on a phone with no login. API customers now **sign in to a client portal and make their own API keys**, so you never send a key again.
+
+1. In Supabase → **SQL Editor → New query**, paste all of `supabase/update-5-tracking-portal.sql` and click **Run**. Deliveries already booked (including test ones) get a tracking number too.
+2. The portal emails a sign-in code with **Resend**, so `RESEND_API_KEY` and `INVOICE_FROM_EMAIL` must be set (section 5).
+3. Optional, in Vercel:
+   ```
+   TRACKING_BASE_URL   the address tracking links start with, e.g. https://www.spitzersexpress.com
+                       (only if that domain points at this app in Vercel → Settings → Domains; otherwise leave it out
+                       and links use PUBLIC_APP_URL)
+   PORTAL_SECRET       any long random text, signs portal sign-ins (made from the Supabase key if left out)
+   ```
+   Redeploy.
+
+**Adding an API customer:** in the app go to **⚙️ Settings → API customers → + Add API customer**. Type the business name (shown on labels and the tracking page) and the emails of the people who may sign in. Then send them the portal link shown there (`https://YOUR-APP/portal`). They:
+- sign in with their email and a 6-digit code sent to it,
+- make API keys (shown once; they can make new ones and turn old ones off),
+- set the address that gets status updates and see the signing secret, send a test update,
+- read the API guide, and see their recent deliveries with tracking links.
+
+To take someone's access away, remove their email (or the whole customer) in Settings. Removing the customer turns off every key they made.
+
+**Gemsli:** its old key and webhook settings in Vercel (`GEMSLI_*`) keep working. Add Gemsli in **Settings → API customers** with the same name as its customer (e.g. "Gemsli") and its developers' emails, and they can sign in too. Once Gemsli has switched to a key from the portal and set its webhook there, you can delete `GEMSLI_API_KEY`, `GEMSLI_WEBHOOK_URL` and `GEMSLI_WEBHOOK_SECRET` from Vercel.
+
+**What the tracking page shows:** status (scheduled, picked up, arriving soon, delivered), delivery date, the time delivered, boxes scanned at the door and your delivery photo for that stop. It shows the recipient's name and address and the business it came from, never the price or phone numbers. A box's QR code opens the job for you (signed in) and the tracking page for anyone else.
 
 ## How he uses it day to day
 

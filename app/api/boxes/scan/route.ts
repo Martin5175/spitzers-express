@@ -1,6 +1,6 @@
 import { after, NextResponse } from "next/server";
 import { adminClient, requireUser } from "@/lib/supabase-server";
-import { appUrl, flushEvents, syncShipments, type BoxRow } from "@/lib/gemsli";
+import { appUrl, flushEvents, syncShipments, type BoxRow } from "@/lib/shipments";
 import { readLabels } from "@/lib/boxRead";
 import { refreshJobStatusWith } from "@/lib/jobs-core";
 import { missingNumbers, weekdayOf } from "@/lib/shipments-core";
@@ -40,7 +40,7 @@ export async function POST(req: Request) {
       found.push(!other
         ? { problem: "That QR code isn't one of our box labels." }
         : other.job_id === jobId
-          ? { number: other.number, problem: `Box ${other.number}: Gemsli cancelled that delivery. Leave it.` }
+          ? { number: other.number, problem: `Box ${other.number}: that delivery was cancelled. Leave it.` }
           : { number: other.number, problem: `Box ${other.number} is for ${niceDay((other as any).jobs?.job_date)}, not this job. Leave it.` });
     }
   } else if (typeof image === "string" && image.startsWith("data:image/")) {
