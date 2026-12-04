@@ -27,7 +27,8 @@ export async function middleware(req: NextRequest) {
     url.pathname = "/login";
     return NextResponse.redirect(url);
   }
-  const open = path.startsWith("/login") || path.startsWith("/api/cron") || path.startsWith("/api/v1/") || path.startsWith("/api/whatsapp") || path.startsWith("/api/call") || path.startsWith("/privacy") || path.startsWith("/terms") || path.startsWith("/sms-consent");
+  // Public: tracking pages, box QR links (they show tracking to anyone not signed in), and the client portal (its own sign-in)
+  const open = path.startsWith("/track") || path.startsWith("/b/") || path.startsWith("/portal") || path.startsWith("/api/portal/") || path.startsWith("/login") || path.startsWith("/api/cron") || path.startsWith("/api/v1/") || path.startsWith("/api/whatsapp") || path.startsWith("/api/call") || path.startsWith("/privacy") || path.startsWith("/terms") || path.startsWith("/sms-consent");
   if (!data.user && !open) {
     if (path.startsWith("/api/")) return NextResponse.json({ error: "Not signed in" }, { status: 401 });
     const url = req.nextUrl.clone();

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import Shell, { toast } from "@/components/Shell";
 import { sb } from "@/lib/supabase-browser";
+import ApiCustomers from "@/components/ApiCustomers";
 import { DEFAULT_PHOTO_MESSAGE, PLACEHOLDERS, fillMessage } from "@/lib/photoMessage";
 
 type Preset = { id: string; label: string; amount: number; sort: number };
@@ -138,6 +139,8 @@ export default function Settings() {
           <button className="link" onClick={() => setShowMsg(false)}>Hide</button>
         </div>
       )}
+
+      <ApiCustomers />
 
       <div className="h2">Old spreadsheet</div>
       <Link href="/import" className="btn block">📥 Import from Google Sheet</Link>

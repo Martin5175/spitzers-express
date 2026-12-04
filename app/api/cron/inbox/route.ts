@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { adminClient } from "@/lib/supabase-server";
 import { checkDocs } from "@/lib/docSync";
-import { flushEvents } from "@/lib/gemsli";
+import { flushEvents } from "@/lib/shipments";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;

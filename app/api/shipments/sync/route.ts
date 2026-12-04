@@ -1,6 +1,6 @@
 import { after, NextResponse } from "next/server";
 import { adminClient, requireUser } from "@/lib/supabase-server";
-import { appUrl, flushEvents, markArrivingSoon, syncShipments } from "@/lib/gemsli";
+import { appUrl, flushEvents, markArrivingSoon, syncShipments } from "@/lib/shipments";
 
 export const runtime = "nodejs";
 
