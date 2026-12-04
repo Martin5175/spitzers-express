@@ -37,11 +37,17 @@ export async function sendLoginCode(s: SupabaseClient, rawEmail: string, appBase
   const email = cleanEmail(rawEmail);
   const same = { ok: true, message: "If that email has access, a code is on its way. It works for 15 minutes." };
   const client = await clientForEmail(s, email);
-  if (!client) return same;
+  if (!client) {
+    console.warn("portal: code asked for an email that isn't on any API customer:", email);
+    return same;
+  }
 
   const hourAgo = new Date(Date.now() - 3600_000).toISOString();
   const { count } = await s.from("portal_codes").select("id", { count: "exact", head: true }).eq("email", email).gte("created_at", hourAgo);
-  if ((count || 0) >= MAX_CODES_PER_HOUR) return { ok: false, message: "Too many codes. Wait an hour and try again." };
+  if ((count || 0) >= MAX_CODES_PER_HOUR) {
+    console.warn("portal: too many codes for", email);
+    return { ok: false, message: "Too many codes. Wait an hour and try again." };
+  }
 
   const code = newLoginCode();
   await s.from("portal_codes").insert({ email, code_hash: sha256(`${email}:${code}`), expires_at: new Date(Date.now() + CODE_MINUTES * 60_000).toISOString() });
@@ -67,6 +73,7 @@ export async function sendLoginCode(s: SupabaseClient, rawEmail: string, appBase
     console.error("portal: code email failed", r.status, (await r.text()).slice(0, 200));
     return { ok: false, message: "Couldn't send the email. Try again in a minute." };
   }
+  console.log("portal: code emailed to", email);
   return same;
 }
 
@@ -76,11 +83,21 @@ export async function verifyLoginCode(s: SupabaseClient, rawEmail: string, rawCo
   const code = String(rawCode || "").replace(/\D/g, "");
   const bad = { ok: false, message: "That code didn't work. Check it, or ask for a new one." };
   if (code.length !== 6) return bad;
-  const { data: row } = await s.from("portal_codes").select("*").eq("email", email).is("used_at", null)
-    .gt("expires_at", new Date().toISOString()).order("created_at", { ascending: false }).limit(1).maybeSingle();
-  if (!row || row.attempts >= MAX_TRIES) return bad;
-  await s.from("portal_codes").update({ attempts: row.attempts + 1 }).eq("id", row.id);
-  if (!sameText(row.code_hash, sha256(`${email}:${code}`))) return bad;
+  // Any code from the last 15 minutes works, not only the newest: people often ask twice and type the first email's code.
+  const { data: rows } = await s.from("portal_codes").select("*").eq("email", email).is("used_at", null)
+    .gt("expires_at", new Date().toISOString()).order("created_at", { ascending: false }).limit(MAX_CODES_PER_HOUR);
+  const open = (rows || []).filter((r: any) => r.attempts < MAX_TRIES);
+  if (!open.length) {
+    console.warn("portal: no open code for", email, rows?.length ? "(too many wrong tries)" : "(none asked for, or expired)");
+    return bad;
+  }
+  const want = sha256(`${email}:${code}`);
+  const row = open.find((r: any) => sameText(r.code_hash, want));
+  if (!row) {
+    await s.from("portal_codes").update({ attempts: open[0].attempts + 1 }).eq("id", open[0].id);
+    console.warn("portal: wrong code for", email);
+    return bad;
+  }
   await s.from("portal_codes").update({ used_at: new Date().toISOString() }).eq("id", row.id);
 
   const client = await clientForEmail(s, email);
