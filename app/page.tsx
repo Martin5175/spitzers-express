@@ -15,9 +15,6 @@ import { money } from "@/lib/money";
 
 type Row = Stop & { job: JobFull };
 
-function fmtMin(m: number) {
-  return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`;
-}
 
 function Today() {
   const params = useSearchParams();
@@ -29,20 +26,41 @@ function Today() {
   const [leftover, setLeftover] = useState<string[]>([]);
   const [showDone, setShowDone] = useState(false);
   const [boxes, setBoxes] = useState<BoxInfo[]>([]);
+  // Jobs picked up on an earlier day whose boxes are delivered today (held)
+  const [held, setHeld] = useState<JobFull[]>([]);
+  // Areas whose route the driver already started today: area → time
+  const [locks, setLocks] = useState<Record<string, string>>({});
 
   const load = useCallback(async () => {
-    const [j, c] = await Promise.all([loadJobs({ date }), loadContacts()]);
-    setJobs(j.filter((x) => x.delivery_status !== "cancelled"));
-    const api = j.filter((x) => x.source === "api" && x.delivery_status !== "cancelled").map((x) => x.id);
+    const [j, c, heldStops, lk] = await Promise.all([
+      loadJobs({ date }), loadContacts(),
+      sb().from("stops").select("job_id").eq("deliver_on", date).limit(1000),
+      sb().from("route_locks").select("area, locked_at").eq("day", date),
+    ]);
+    const own = j.filter((x) => x.delivery_status !== "cancelled");
+    const heldIds = [...new Set((heldStops.data || []).map((x: any) => x.job_id as string))].filter((id) => !own.some((o) => o.id === id));
+    const h = heldIds.length ? (await loadJobs({ ids: heldIds })).filter((x) => x.delivery_status !== "cancelled") : [];
+    setJobs(own);
+    setHeld(h);
+    setLocks(Object.fromEntries((lk.data || []).map((x: any) => [x.area, x.locked_at])));
+    const api = [...own, ...h].filter((x) => x.source === "api").map((x) => x.id);
     setBoxes(api.length ? await loadBoxes(api) : []);
     setContacts(Object.fromEntries(c.map((x) => [x.id, x])));
     setLoading(false);
     if (date === todayISO()) {
-      const { data } = await sb().from("jobs").select("id").lt("job_date", date).in("delivery_status", ["upcoming", "picked_up"]).limit(200);
-      setLeftover((data || []).map((x: any) => x.id));
+      const { data } = await sb().from("jobs").select("id, stops(status, deliver_on)").lt("job_date", date).in("delivery_status", ["upcoming", "picked_up"]).limit(200);
+      // Not left over: everything still open on it is held for today or later
+      const open = (data || []).filter((x: any) => !(x.stops || []).filter((st: any) => st.status === "pending").every((st: any) => st.deliver_on && st.deliver_on >= date));
+      setLeftover(open.map((x: any) => x.id));
     } else setLeftover([]);
   }, [date]);
   useEffect(() => { setLoading(true); load(); }, [load]);
+  // The office changed or cancelled something (pop-up closed): show the new list
+  useEffect(() => {
+    const h = () => load();
+    window.addEventListener("jobs-changed", h);
+    return () => window.removeEventListener("jobs-changed", h);
+  }, [load]);
 
   // New jobs from customers' Google Docs: look when the app opens and every 2 minutes while it's open
   useEffect(() => {
@@ -68,8 +86,10 @@ function Today() {
   useEffect(() => { router.replace(date === todayISO() ? "/" : `/?date=${date}`); }, [date]); // eslint-disable-line
 
   const rows: Row[] = useMemo(
-    () => jobs.flatMap((j) => j.stops.map((s) => ({ ...s, job: j }))).sort((a, b) => Number(a.route_order) - Number(b.route_order) || a.seq - b.seq),
-    [jobs]
+    () => [...jobs, ...held]
+      .flatMap((j) => j.stops.filter((s) => (s.deliver_on || j.job_date) === date).map((s) => ({ ...s, job: j })))
+      .sort((a, b) => Number(a.route_order) - Number(b.route_order) || a.seq - b.seq),
+    [jobs, held, date]
   );
   const pending = rows.filter((r) => r.status === "pending");
   const done = rows.filter((r) => r.status === "done");
@@ -121,7 +141,7 @@ function Today() {
     for (let k = 1; k < slots.length; k++) if (slots[k] <= slots[k - 1]) slots[k] = slots[k - 1] + 0.001; // keep them distinct
     await Promise.all((j.order as string[]).map((id, k) => sb().from("stops").update({ route_order: slots[k] }).eq("id", id)));
     const time = new Date().toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
-    setSortNote((n) => ({ ...n, [area]: `Sorted at ${time}${start ? " from where you were" : ""} · ${j.traffic ? `live traffic · about ${fmtMin(j.minutes)} driving` : "by distance (no live traffic)"}` }));
+    setSortNote((n) => ({ ...n, [area]: `Sorted at ${time}${start ? " from where you were" : ""} · closest stop next · about ${j.miles} mi${j.roads ? "" : " (straight line)"}` }));
     const last = j.order[j.order.length - 1];
     return list.find((r) => r.id === last) || null;
   }
@@ -146,6 +166,31 @@ function Today() {
     load();
   }
 
+  /**
+   * "Get route": puts the area's stops in order from where he is (closest next), and from now on
+   * Gemsli can't change deliveries in this area today. Then the Google Maps links show.
+   */
+  async function startRoute(area: string, list: Row[]) {
+    setSorting(area);
+    try {
+      const pos = await here();
+      if (!pos) toast("Location is off — sorting without your starting point");
+      await sb().from("route_locks").upsert({ day: date, area }, { onConflict: "day,area", ignoreDuplicates: true });
+      await sortArea(area, list, pos);
+      arrivingSoon(list.filter((r) => r.kind === "dropoff" && r.job.source === "api").map((r) => r.id));
+      toast(`✓ ${area} route ready`);
+    } catch (e: any) {
+      toast("⚠️ " + (e.message || "Couldn't make the route"));
+    }
+    setSorting(null);
+    load();
+  }
+  async function unlock(area: string) {
+    await sb().from("route_locks").delete().eq("day", date).eq("area", area);
+    toast(`${area} can be changed again`);
+    load();
+  }
+
   async function pickedUp(r: Row) {
     await setStopDone(r.id, r.job_id, true);
     toast("Picked up ✓");
@@ -162,7 +207,7 @@ function Today() {
     load();
   }
 
-  const earned = jobs.reduce((s, j) => s + (j.money?.total || 0), 0);
+  const earned = jobs.reduce((s, j) => s + (j.money?.total || 0), 0); // held jobs count on their pickup day
   const picks = pending.filter((r) => r.kind === "pickup").length;
   const drops = pending.filter((r) => r.kind === "dropoff").length;
 
@@ -219,18 +264,33 @@ function Today() {
                 <div className="area-name">{g.area}</div>
                 <span className="tag grey">{g.stops.length} stop{g.stops.length > 1 ? "s" : ""}</span>
               </div>
-              {g.stops.length > 1 && (
-                <button className="btn sm block" style={{ marginTop: 10 }} disabled={!!sorting} onClick={() => sortFromHere(g.area)}>
-                  {sorting === g.area ? "Sorting…" : `📍 Sort ${g.area} from where I am`}
-                </button>
+              {!locks[g.area] ? (
+                <>
+                  <button className="btn dark block" style={{ marginTop: 10 }} disabled={!!sorting} onClick={() => startRoute(g.area, g.stops)}>
+                    {sorting === g.area ? "Getting your route…" : `🗺️ Get ${g.area} route`}
+                  </button>
+                  <div className="muted small" style={{ marginTop: 6 }}>Puts the stops in order from where you are, closest next. After this, Gemsli can't change {g.area} deliveries for this day.</div>
+                </>
+              ) : (
+                <>
+                  <div className="row wrap small" style={{ marginTop: 8, gap: 8 }}>
+                    <span className="tag grey">🔒 Route started {new Date(locks[g.area]).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}</span>
+                    <button className="btn sm ghost" onClick={() => unlock(g.area)}>Unlock</button>
+                  </div>
+                  {sortNote[g.area] && <div className="muted small" style={{ marginTop: 6 }}>{sortNote[g.area]}</div>}
+                  {links.map((l, i) => (
+                    <a key={i} href={l} target="_blank" rel="noreferrer" className="btn dark block" style={{ marginTop: 10 }}
+                      onClick={() => arrivingSoon(g.stops.filter((r) => r.kind === "dropoff" && r.job.source === "api").map((r) => r.id))}>
+                      🗺️ Open {g.area} route{links.length > 1 ? ` (part ${i + 1})` : ""} in Google Maps
+                    </a>
+                  ))}
+                  {g.stops.length > 1 && (
+                    <button className="btn sm block" style={{ marginTop: 10 }} disabled={!!sorting} onClick={() => sortFromHere(g.area)}>
+                      {sorting === g.area ? "Sorting…" : `📍 Sort ${g.area} again from where I am`}
+                    </button>
+                  )}
+                </>
               )}
-              {sortNote[g.area] && <div className="muted small" style={{ marginTop: 6 }}>{sortNote[g.area]}</div>}
-              {links.map((l, i) => (
-                <a key={i} href={l} target="_blank" rel="noreferrer" className="btn dark block" style={{ marginTop: 10 }}
-                  onClick={() => arrivingSoon(g.stops.filter((r) => r.kind === "dropoff" && r.job.source === "api").map((r) => r.id))}>
-                  🗺️ Open {g.area} route{links.length > 1 ? ` (part ${i + 1})` : ""} in Google Maps
-                </a>
-              ))}
               {noAddr > 0 && <div className="muted small" style={{ marginTop: 6 }}>{noAddr} stop{noAddr > 1 ? "s have" : " has"} no address and {noAddr > 1 ? "aren't" : "isn't"} in the map link.</div>}
             </div>
             {g.stops.map((r, i) => {
@@ -244,6 +304,7 @@ function Today() {
                       <div className="row wrap" style={{ gap: 6 }}>
                         <span className={"tag " + (r.kind === "pickup" ? "pick" : "drop")}>{r.kind === "pickup" ? "Pick up" : "Drop off"}</span>
                         {pickupPending && <span className="tag grey">not picked up yet</span>}
+                        {r.deliver_on && r.job.job_date !== date && <span className="tag grey">held since {niceDate(r.job.job_date)}</span>}
                       </div>
                       <Link href={`/job/${r.job_id}`}>
                         <div className="stop-name" style={{ marginTop: 6 }}>{who || "—"}</div>

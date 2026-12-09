@@ -3,6 +3,52 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { getParts, getPending } from "@/lib/memoStore";
+import { sb } from "@/lib/supabase-browser";
+
+type DriverAlert = { id: string; kind: "changed" | "cancelled"; title: string; body: string; job_id: string | null; created_at: string };
+
+/**
+ * Pop-up when an API customer (Gemsli) changes or cancels a delivery. Looks every 30 seconds while
+ * the app is open. Stays until he taps OK or See job; several in a row show one after the other.
+ */
+function DriverAlerts() {
+  const router = useRouter();
+  const [list, setList] = useState<DriverAlert[]>([]);
+  useEffect(() => {
+    let stop = false;
+    const look = async () => {
+      if (document.visibilityState !== "visible") return;
+      const { data } = await sb().from("driver_alerts").select("id, kind, title, body, job_id, created_at").is("seen_at", null).order("created_at").limit(20);
+      if (!stop && data) setList(data as DriverAlert[]);
+    };
+    look();
+    const t = setInterval(look, 30_000);
+    const onShow = () => document.visibilityState === "visible" && look();
+    document.addEventListener("visibilitychange", onShow);
+    return () => { stop = true; clearInterval(t); document.removeEventListener("visibilitychange", onShow); };
+  }, []);
+  const a = list[0];
+  if (!a) return null;
+  const close = async (open: boolean) => {
+    setList((l) => l.slice(1));
+    await sb().from("driver_alerts").update({ seen_at: new Date().toISOString() }).eq("id", a.id);
+    window.dispatchEvent(new Event("jobs-changed"));
+    if (open && a.job_id) router.push(`/job/${a.job_id}`);
+  };
+  return (
+    <div className="sheet-bg" style={{ alignItems: "center", zIndex: 60 }}>
+      <div className="sheet" style={{ borderRadius: 20, margin: 16 }} role="alertdialog" aria-labelledby="alert-title">
+        <h3 id="alert-title" style={{ textTransform: "none" }}>{a.title}</h3>
+        <div className="muted small">{new Date(a.created_at).toLocaleString("en-US", { weekday: "short", hour: "numeric", minute: "2-digit" })}{list.length > 1 ? ` · ${list.length - 1} more after this` : ""}</div>
+        <div style={{ whiteSpace: "pre-line", marginTop: 10, fontSize: 17, lineHeight: 1.4 }}>{a.body}</div>
+        <div className="btn-row" style={{ marginTop: 16 }}>
+          <button className="btn primary block" onClick={() => close(false)}>OK</button>
+          {a.job_id && <button className="btn block" onClick={() => close(true)}>See job</button>}
+        </div>
+      </div>
+    </div>
+  );
+}
 
 const NAV = [
   { href: "/", label: "Today", ic: "🚚" },
@@ -72,6 +118,7 @@ export default function Shell({ title, back, children, headerExtra, headerRight 
         </Link>
       )}
       {msg && <div className="toast">{msg}</div>}
+      <DriverAlerts />
     </div>
   );
 }

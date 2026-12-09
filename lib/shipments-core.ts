@@ -48,6 +48,7 @@ export function codeFromQr(text: string | null | undefined): string | null {
 
 export type ShipmentInput = {
   reference: string;
+  pickup_date: string;
   delivery_date: string;
   recipient: { name: string; phone: string | null; address: string; instructions: string | null };
   boxes: number;
@@ -69,10 +70,14 @@ export function checkShipmentInput(body: any, today: string): { ok: true; value:
   const reference = str(body.reference, 100);
   if (!reference) errors.push("reference is required (your order number).");
 
-  let date = body.delivery_date == null || body.delivery_date === "" ? today : str(body.delivery_date, 10);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || isNaN(Date.parse(date + "T12:00:00Z"))) errors.push("delivery_date must look like 2026-12-08.");
-  else if (date < today) errors.push("delivery_date can't be in the past.");
-  else if (date > addDaysISO(today, 60)) errors.push("delivery_date can be at most 60 days ahead.");
+  const date = body.delivery_date == null || body.delivery_date === "" ? today : str(body.delivery_date, 10);
+  const dateErr = checkDate(date, "delivery_date", today);
+  if (dateErr) errors.push(dateErr);
+  // Picked up the same day it's delivered, unless they ask to hold the boxes
+  const pickup = body.pickup_date == null || body.pickup_date === "" ? date : str(body.pickup_date, 10);
+  const pickupErr = checkDate(pickup, "pickup_date", today);
+  if (pickupErr) errors.push(pickupErr);
+  else if (!dateErr && pickup > date) errors.push("pickup_date can't be after delivery_date.");
 
   const name = str(r.name, 120);
   const address = str(r.address, 300);
@@ -82,17 +87,167 @@ export function checkShipmentInput(body: any, today: string): { ok: true; value:
   const boxes = Number(body.boxes);
   if (!Number.isInteger(boxes) || boxes < 1 || boxes > 99) errors.push("boxes must be a whole number from 1 to 99.");
 
-  const price = typeof body.price === "string" ? Number(body.price.replace(/[$,\s]/g, "")) : Number(body.price);
-  if (body.price == null || body.price === "" || !isFinite(price) || price < 0 || price > 100000) errors.push("price is required, in dollars, e.g. 18.50.");
+  const price = cleanPrice(body.price);
+  if (price == null) errors.push("price is required, in dollars, e.g. 18.50.");
 
   if (errors.length) return { ok: false, errors };
-  date = date as string;
   return {
     ok: true,
     value: {
-      reference, delivery_date: date,
+      reference, pickup_date: pickup, delivery_date: date,
       recipient: { name, address, phone: str(r.phone, 40) || null, instructions: str(r.instructions, 300) || null },
-      boxes, price: Math.round(price * 100) / 100, notes: str(body.notes, 1000) || null,
+      boxes, price: price!, notes: str(body.notes, 1000) || null,
+    },
+  };
+}
+
+function checkDate(date: string, field: string, today: string): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || isNaN(Date.parse(date + "T12:00:00Z")) || addDaysISO(date, 0) !== date) return `${field} must look like 2026-12-08.`;
+  if (date < today) return `${field} can't be in the past.`;
+  if (date > addDaysISO(today, 60)) return `${field} can be at most 60 days ahead.`;
+  return null;
+}
+
+function cleanPrice(v: unknown): number | null {
+  const n = typeof v === "string" ? Number(v.replace(/[$,\s]/g, "")) : Number(v);
+  return v == null || v === "" || !isFinite(n) || n < 0 || n > 100000 ? null : Math.round(n * 100) / 100;
+}
+
+// ---------- Holding boxes, cancelling ----------
+
+/** Whole days from one date to another (2026-12-08 → 2026-12-10 is 2). */
+export function daysBetween(fromISO: string, toISO: string): number {
+  return Math.round((Date.parse(toISO + "T12:00:00Z") - Date.parse(fromISO + "T12:00:00Z")) / 86400000);
+}
+
+export const HOLD_FEE_PER_BOX_PER_DAY = 3;
+
+/** Holding fee: every box, for every day between pickup and delivery. */
+export function holdFee(pickupDate: string, deliveryDate: string, boxes: number, rate = HOLD_FEE_PER_BOX_PER_DAY): number {
+  const days = Math.max(0, daysBetween(pickupDate, deliveryDate));
+  return Math.round(days * boxes * rate * 100) / 100;
+}
+
+/**
+ * A delivery can be cancelled (or its pickup day moved) until midnight going into its pickup day,
+ * New York time. On the pickup day itself, it can't.
+ */
+export function pickupOpen(pickupDate: string, today: string): boolean {
+  return today < pickupDate;
+}
+
+// ---------- Changes from the customer ----------
+
+export type ShipmentNow = {
+  status: ShipmentStatus; pickup_date: string; delivery_date: string; box_count: number; price: number;
+  recipient_name: string; recipient_phone: string | null; address: string; instructions: string | null; notes: string | null;
+};
+
+export type ChangePlan = {
+  pickup_date: string; delivery_date: string; box_count: number; price: number;
+  recipient_name: string; recipient_phone: string | null; address: string; instructions: string | null; notes: string | null;
+  pickupMoved: boolean; boxesChanged: boolean; addressChanged: boolean; recipientChanged: boolean;
+  /** Something printed on the labels changed, so they need printing again. */
+  labelsChanged: boolean;
+  /** What changed, in words, for the driver's pop-up. */
+  lines: string[];
+};
+
+/**
+ * Checks a change the customer sent (PATCH) against the delivery as it is now.
+ * Only the fields that are sent change. Doesn't know about the driver's route; the server checks that.
+ *
+ * - Delivered or cancelled: nothing can change.
+ * - Boxes: only before pickup.
+ * - Pickup day: only until midnight going into the current pickup day.
+ * - Delivery day: not before the pickup day. If only delivery_date is sent while the pickup can still
+ *   move and the boxes weren't being held, the pickup moves with it (no holding fee).
+ */
+export function planChange(now: ShipmentNow, body: any, today: string): { ok: true; plan: ChangePlan } | { ok: false; status: number; errors: string[] } {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false, status: 422, errors: ["Send a JSON object with the fields to change."] };
+  if (now.status === "delivered") return { ok: false, status: 409, errors: ["It was already delivered. It can't be changed."] };
+  if (now.status === "cancelled") return { ok: false, status: 409, errors: ["It was cancelled. Book it again with a new reference."] };
+
+  const errors: string[] = [];
+  const has = (k: string) => Object.prototype.hasOwnProperty.call(body, k) && body[k] !== undefined;
+  const r = has("recipient") && body.recipient && typeof body.recipient === "object" ? body.recipient : {};
+  const hasR = (k: string) => Object.prototype.hasOwnProperty.call(r, k) && r[k] !== undefined;
+  if (has("reference")) errors.push("reference can't be changed.");
+
+  const open = pickupOpen(now.pickup_date, today);
+  const pickedUp = now.status !== "scheduled";
+
+  let delivery = now.delivery_date;
+  if (has("delivery_date")) {
+    delivery = str(body.delivery_date, 10);
+    const e = checkDate(delivery, "delivery_date", today);
+    if (e) errors.push(e);
+  }
+  let pickup = now.pickup_date;
+  if (has("pickup_date")) {
+    const want = str(body.pickup_date, 10);
+    if (want !== now.pickup_date) {
+      if (pickedUp) errors.push("The boxes were already picked up, so pickup_date can't change.");
+      else if (!open) errors.push("pickup_date can only change until midnight before the pickup day.");
+      else {
+        const e = checkDate(want, "pickup_date", today);
+        if (e) errors.push(e);
+        else pickup = want;
+      }
+    }
+  } else if (has("delivery_date") && open && !pickedUp && now.pickup_date === now.delivery_date) {
+    pickup = delivery; // a simple move: pick up and deliver on the new day
+  }
+  if (!errors.length && pickup > delivery) errors.push(`delivery_date can't be before the pickup day (${pickup}).`);
+
+  let boxes = now.box_count;
+  if (has("boxes")) {
+    const b = Number(body.boxes);
+    if (!Number.isInteger(b) || b < 1 || b > 99) errors.push("boxes must be a whole number from 1 to 99.");
+    else if (b !== now.box_count && pickedUp) errors.push("The boxes were already picked up, so the number of boxes can't change.");
+    else boxes = b;
+  }
+
+  let price = Number(now.price);
+  if (has("price")) {
+    const p = cleanPrice(body.price);
+    if (p == null) errors.push("price must be in dollars, e.g. 18.50.");
+    else price = p;
+  }
+
+  let name = now.recipient_name, phone = now.recipient_phone, address = now.address, instructions = now.instructions;
+  if (hasR("name")) { name = str(r.name, 120); if (!name) errors.push("recipient.name can't be empty."); }
+  if (hasR("address")) { address = str(r.address, 300); if (!address) errors.push("recipient.address can't be empty."); }
+  if (hasR("phone")) phone = str(r.phone, 40) || null;
+  if (hasR("instructions")) instructions = str(r.instructions, 300) || null;
+  const notes = has("notes") ? str(body.notes, 1000) || null : now.notes;
+
+  if (errors.length) return { ok: false, status: 422, errors };
+
+  const lines: string[] = [];
+  const nice = (d: string) => `${shortDate(d)} (${weekdayOf(d)})`;
+  if (pickup !== now.pickup_date) lines.push(`Pickup day: ${nice(now.pickup_date)} → ${nice(pickup)}`);
+  if (delivery !== now.delivery_date) lines.push(`Delivery day: ${nice(now.delivery_date)} → ${nice(delivery)}`);
+  if (address !== now.address) lines.push(`Address: ${now.address} → ${address}`);
+  if (name !== now.recipient_name) lines.push(`Name: ${now.recipient_name} → ${name}`);
+  if (phone !== now.recipient_phone) lines.push(`Phone: ${now.recipient_phone || "none"} → ${phone || "none"}`);
+  if (instructions !== now.instructions) lines.push(`Instructions: ${instructions || "none"}`);
+  if (boxes !== now.box_count) lines.push(`Boxes: ${now.box_count} → ${boxes}`);
+  if (price !== Number(now.price)) lines.push(`Price: $${Number(now.price).toFixed(2)} → $${price.toFixed(2)}`);
+  if (notes !== now.notes) lines.push(`Notes: ${notes || "none"}`);
+
+  const pickupMoved = pickup !== now.pickup_date;
+  const boxesChanged = boxes !== now.box_count;
+  const addressChanged = address !== now.address;
+  const recipientChanged = name !== now.recipient_name || phone !== now.recipient_phone;
+  return {
+    ok: true,
+    plan: {
+      pickup_date: pickup, delivery_date: delivery, box_count: boxes, price,
+      recipient_name: name, recipient_phone: phone, address, instructions, notes,
+      pickupMoved, boxesChanged, addressChanged, recipientChanged,
+      labelsChanged: pickupMoved || boxesChanged || addressChanged || recipientChanged || delivery !== now.delivery_date || instructions !== now.instructions,
+      lines,
     },
   };
 }

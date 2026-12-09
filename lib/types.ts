@@ -11,6 +11,8 @@ export type Stop = {
   contact_id: string | null; address_id: string | null; address_text: string | null;
   area: string | null; instructions: string | null; status: "pending" | "done";
   completed_at: string | null; route_order: number;
+  // Delivered on a later day than its job (an API customer's boxes held). Empty = the job's day.
+  deliver_on?: string | null;
   // "delivered" text sent without a photo
   text_status?: "not_sent" | "sent" | "failed" | "skipped" | null; text_to?: string | null; text_error?: string | null;
 };
