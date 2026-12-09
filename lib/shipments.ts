@@ -5,7 +5,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { detectArea } from "./areas";
 import { labelsZpl, type LabelBox } from "./labels";
 import { refreshJobStatusWith } from "./jobs-core";
-import { cleanTrackingNumber, missingNumbers, newBoxCode, shipmentStatus, type ShipmentInput, type ShipmentStatus } from "./shipments-core";
+import { HOLD_FEE_PER_BOX_PER_DAY, cleanTrackingNumber, holdFee, missingNumbers, newBoxCode, shipmentStatus, shortDate, type ChangePlan, type ShipmentInput, type ShipmentStatus } from "./shipments-core";
 import { looksLikeApiKey, sameText, sha256 } from "./apiKeys";
 
 /** The name of the first API customer, whose key can also be set in Vercel (GEMSLI_API_KEY). */
@@ -76,6 +76,7 @@ export function trackingBase(base: string): string {
 
 export type ShipmentRow = {
   id: string; customer_id: string | null; job_id: string; stop_id: string | null; reference: string; delivery_date: string;
+  pickup_date: string; hold_fee: number; changed_at: string | null;
   recipient_name: string; recipient_phone: string | null; address: string; area: string | null; instructions: string | null; notes: string | null;
   price: number; box_count: number; status: ShipmentStatus; arriving_soon_at: string | null; picked_up_at: string | null;
   delivered_at: string | null; cancelled_at: string | null; created_at: string; tracking_number: string;
@@ -130,10 +131,16 @@ async function recipientContact(s: SupabaseClient, client: ApiClient, name: stri
   return c.id;
 }
 
-/** Job price = all of the customer's deliveries that day added up. */
+/** Holding fee per box per extra day. HOLD_FEE_PER_BOX_PER_DAY in Vercel changes it; $3 if not set. */
+export function holdRate(): number {
+  const v = Number(process.env.HOLD_FEE_PER_BOX_PER_DAY);
+  return isFinite(v) && v >= 0 && process.env.HOLD_FEE_PER_BOX_PER_DAY ? v : HOLD_FEE_PER_BOX_PER_DAY;
+}
+
+/** Job price = all of the customer's deliveries picked up that day added up, with their holding fees. */
 async function refreshJobPrice(s: SupabaseClient, jobId: string) {
-  const { data } = await s.from("shipments").select("price").eq("job_id", jobId).neq("status", "cancelled");
-  const total = (data || []).reduce((n: number, r: any) => n + Number(r.price), 0);
+  const { data } = await s.from("shipments").select("price, hold_fee").eq("job_id", jobId).neq("status", "cancelled");
+  const total = (data || []).reduce((n: number, r: any) => n + Number(r.price) + Number(r.hold_fee || 0), 0);
   await s.from("jobs").update({ price: Math.round(total * 100) / 100 }).eq("id", jobId);
 }
 
@@ -147,20 +154,23 @@ export async function createShipment(s: SupabaseClient, client: ApiClient, input
   const same = await s.from("shipments").select("*").eq("customer_id", customer.id).eq("reference", input.reference).neq("status", "cancelled").maybeSingle();
   if (same.data) return { shipment: same.data as ShipmentRow, boxes: await boxesOf(s, same.data.id), existed: true };
 
-  const jobId = await dayJob(s, client, input.delivery_date);
+  // The job is the pickup day's. A drop-off on a later day (boxes held) carries its own day in deliver_on.
+  const jobId = await dayJob(s, client, input.pickup_date);
   const area = detectArea(input.recipient.address);
   const contactId = await recipientContact(s, client, input.recipient.name, input.recipient.phone);
   const { data: seqRow } = await s.from("stops").select("seq").eq("job_id", jobId).order("seq", { ascending: false }).limit(1);
   const { data: stop, error: e1 } = await s.from("stops").insert({
     job_id: jobId, seq: (seqRow?.[0]?.seq ?? 0) + 1, kind: "dropoff", contact_id: contactId,
     address_text: input.recipient.address, area,
-    instructions: [`📦 ${input.boxes} box${input.boxes > 1 ? "es" : ""}`, input.recipient.instructions].filter(Boolean).join(" · "),
+    instructions: stopInstructions(input.boxes, input.recipient.instructions),
+    deliver_on: input.delivery_date !== input.pickup_date ? input.delivery_date : null,
     route_order: await nextRouteOrder(s, input.delivery_date),
   }).select("id").single();
   if (e1) throw e1;
 
   const { data: ship, error: e2 } = await s.from("shipments").insert({
     customer_id: customer.id, job_id: jobId, stop_id: stop.id, reference: input.reference, delivery_date: input.delivery_date,
+    pickup_date: input.pickup_date, hold_fee: holdFee(input.pickup_date, input.delivery_date, input.boxes, holdRate()),
     recipient_name: input.recipient.name, recipient_phone: input.recipient.phone, address: input.recipient.address, area,
     instructions: input.recipient.instructions, notes: input.notes, price: input.price, box_count: input.boxes,
   }).select("*").single();
@@ -170,23 +180,34 @@ export async function createShipment(s: SupabaseClient, client: ApiClient, input
     throw e2;
   }
 
-  // Box numbers carry on from the day's last box. Two bookings at once can clash, so try again.
-  let boxes: BoxRow[] = [];
-  for (let attempt = 0; attempt < 6 && !boxes.length; attempt++) {
-    const { data: last } = await s.from("boxes").select("number").eq("job_id", jobId).order("number", { ascending: false }).limit(1);
-    const start = (last?.[0]?.number ?? 0) + 1;
-    const rows = Array.from({ length: input.boxes }, (_, i) => ({ shipment_id: ship.id, job_id: jobId, number: start + i, box_of: i + 1, code: newBoxCode() }));
-    const { data, error } = await s.from("boxes").insert(rows).select("*");
-    if (!error) boxes = (data || []) as BoxRow[];
-    else if ((error as any).code !== "23505") throw error;
-  }
-  if (!boxes.length) throw new Error("Couldn't number the boxes. Try again.");
+  const boxes = await numberBoxes(s, ship.id, jobId, input.boxes);
 
   // A pickup that was already done needs another trip for the new boxes
-  await s.from("stops").update({ status: "pending", completed_at: null }).eq("job_id", jobId).eq("kind", "pickup").eq("status", "done");
+  await reopenPickup(s, jobId);
   await refreshJobPrice(s, jobId);
   await refreshJobStatusWith(s, jobId);
   return { shipment: ship as ShipmentRow, boxes: boxes.sort((a, b) => a.number - b.number), existed: false };
+}
+
+function stopInstructions(boxes: number, instructions: string | null): string {
+  return [`📦 ${boxes} box${boxes > 1 ? "es" : ""}`, instructions].filter(Boolean).join(" · ");
+}
+
+/** Makes one numbered box per label. Numbers carry on from the job's last box. Two bookings at once can clash, so try again. */
+async function numberBoxes(s: SupabaseClient, shipmentId: string, jobId: string, count: number): Promise<BoxRow[]> {
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const { data: last } = await s.from("boxes").select("number").eq("job_id", jobId).order("number", { ascending: false }).limit(1);
+    const start = (last?.[0]?.number ?? 0) + 1;
+    const rows = Array.from({ length: count }, (_, i) => ({ shipment_id: shipmentId, job_id: jobId, number: start + i, box_of: i + 1, code: newBoxCode() }));
+    const { data, error } = await s.from("boxes").insert(rows).select("*");
+    if (!error) return ((data || []) as BoxRow[]).sort((a, b) => a.number - b.number);
+    if ((error as any).code !== "23505") throw error;
+  }
+  throw new Error("Couldn't number the boxes. Try again.");
+}
+
+async function reopenPickup(s: SupabaseClient, jobId: string) {
+  await s.from("stops").update({ status: "pending", completed_at: null }).eq("job_id", jobId).eq("kind", "pickup").eq("status", "done");
 }
 
 export async function boxesOf(s: SupabaseClient, shipmentId: string): Promise<BoxRow[]> {
@@ -225,10 +246,13 @@ export function shipmentJson(ship: ShipmentRow, boxes: BoxRow[], base: string) {
     tracking_number: ship.tracking_number,
     tracking_url: `${track}/track/${ship.tracking_number}`,
     status: ship.status,
+    pickup_date: ship.pickup_date || ship.delivery_date,
     delivery_date: ship.delivery_date,
     recipient: { name: ship.recipient_name, phone: ship.recipient_phone, address: ship.address, instructions: ship.instructions },
     area: ship.area,
     price: Number(ship.price),
+    hold_fee: Number(ship.hold_fee || 0),
+    total: Math.round((Number(ship.price) + Number(ship.hold_fee || 0)) * 100) / 100,
     boxes_total: ship.box_count,
     boxes: boxes.map((b) => ({ number: b.number, box_of: b.box_of, code: b.code, tracking_url: `${track}/b/${b.code}`, scanned_at_pickup: b.scanned_in_at, scanned_at_delivery: b.scanned_out_at })),
     missing_at_pickup: ship.status === "scheduled" ? [] : missingNumbers(boxes, "in"),
@@ -236,6 +260,7 @@ export function shipmentJson(ship: ShipmentRow, boxes: BoxRow[], base: string) {
     arriving_soon_at: ship.status === "arriving_soon" || ship.status === "delivered" ? ship.arriving_soon_at : null,
     delivered_at: ship.delivered_at,
     cancelled_at: ship.cancelled_at,
+    changed_at: ship.changed_at || null,
     label_url: `${base}/api/v1/shipments/${ship.id}/label`,
   };
 }
@@ -252,6 +277,114 @@ export async function cancelShipment(s: SupabaseClient, ship: ShipmentRow, base:
   if (!count) await s.from("jobs").update({ delivery_status: "cancelled" }).eq("id", ship.job_id);
   else await refreshJobStatusWith(s, ship.job_id);
   return { ok: true };
+}
+
+// ---------- Route locks and the driver's pop-ups ----------
+
+const areaOf = (a: string | null | undefined) => a || "Other";
+
+/** When the driver started that area's route that day (tapped "Get route"), or null. */
+export async function routeLockedAt(s: SupabaseClient, day: string, area: string | null): Promise<string | null> {
+  const { data } = await s.from("route_locks").select("locked_at").eq("day", day).eq("area", areaOf(area)).maybeSingle();
+  return data?.locked_at || null;
+}
+
+export async function driverAlert(s: SupabaseClient, a: { kind: "changed" | "cancelled"; title: string; body: string; job_id: string | null; stop_id: string | null }) {
+  await s.from("driver_alerts").insert(a);
+}
+
+/** "Chaim Cohen, 12 Forest Rd, Monroe · boxes 5–8 · Thu Dec 10" */
+function who(ship: ShipmentRow, boxes: BoxRow[]): string {
+  const nums = boxes.map((b) => b.number).sort((a, b) => a - b);
+  const range = nums.length ? ` · box${nums.length > 1 ? "es" : ""} ${nums.length > 1 ? `${nums[0]}–${nums[nums.length - 1]}` : nums[0]}` : "";
+  return `${ship.recipient_name}, ${ship.address}${range} · ${shortDate(ship.delivery_date)}`;
+}
+
+export function cancelAlert(clientName: string, ship: ShipmentRow, boxes: BoxRow[]) {
+  return {
+    kind: "cancelled" as const,
+    title: `❌ ${clientName} cancelled a delivery`,
+    body: `${who(ship, boxes)}\nIt was taken off your route.`,
+    job_id: ship.job_id, stop_id: ship.stop_id,
+  };
+}
+
+export type ChangeResult =
+  | { ok: true; shipment: ShipmentRow; boxes: BoxRow[]; labelsChanged: boolean }
+  | { ok: false; status: number; error: string };
+
+/**
+ * Applies a change the customer sent (already checked by planChange).
+ * Refused once the driver started the route for the delivery's area that day, or the area/day it would move to.
+ */
+export async function changeShipment(s: SupabaseClient, client: ApiClient, ship: ShipmentRow, plan: ChangePlan, base: string): Promise<ChangeResult> {
+  const newArea = plan.addressChanged ? detectArea(plan.address) : ship.area;
+  const phone = process.env.BUSINESS_PHONE || "845-781-6392";
+  const busy = (day: string, area: string | null) =>
+    `The driver already started the ${areaOf(area)} route for ${day}, so this delivery can't be changed through the API now. Call ${phone}.`;
+  if (await routeLockedAt(s, ship.delivery_date, ship.area)) return { ok: false, status: 409, error: busy(ship.delivery_date, ship.area) };
+  if ((plan.delivery_date !== ship.delivery_date || areaOf(newArea) !== areaOf(ship.area)) && (await routeLockedAt(s, plan.delivery_date, newArea)))
+    return { ok: false, status: 409, error: busy(plan.delivery_date, newArea) };
+
+  if (!plan.lines.length) return { ok: true, shipment: ship, boxes: await boxesOf(s, ship.id), labelsChanged: false };
+
+  const oldBoxes = await boxesOf(s, ship.id);
+  const oldJob = ship.job_id;
+  const jobId = plan.pickupMoved ? await dayJob(s, client, plan.pickup_date) : oldJob;
+
+  // The stop: new job, address, person, day
+  const stopPatch: Record<string, unknown> = {
+    address_text: plan.address, area: newArea,
+    instructions: stopInstructions(plan.box_count, plan.instructions),
+    deliver_on: plan.delivery_date !== plan.pickup_date ? plan.delivery_date : null,
+  };
+  if (plan.recipientChanged) stopPatch.contact_id = await recipientContact(s, client, plan.recipient_name, plan.recipient_phone);
+  if (plan.delivery_date !== ship.delivery_date) stopPatch.route_order = await nextRouteOrder(s, plan.delivery_date);
+  if (jobId !== oldJob) {
+    const { data: seqRow } = await s.from("stops").select("seq").eq("job_id", jobId).order("seq", { ascending: false }).limit(1);
+    stopPatch.job_id = jobId;
+    stopPatch.seq = (seqRow?.[0]?.seq ?? 0) + 1;
+  }
+  if (ship.stop_id) await s.from("stops").update(stopPatch).eq("id", ship.stop_id);
+
+  const { data: fresh, error } = await s.from("shipments").update({
+    job_id: jobId, pickup_date: plan.pickup_date, delivery_date: plan.delivery_date,
+    recipient_name: plan.recipient_name, recipient_phone: plan.recipient_phone, address: plan.address, area: newArea,
+    instructions: plan.instructions, notes: plan.notes, price: plan.price, box_count: plan.box_count,
+    hold_fee: holdFee(plan.pickup_date, plan.delivery_date, plan.box_count, holdRate()),
+    changed_at: new Date().toISOString(),
+  }).eq("id", ship.id).select("*").single();
+  if (error) throw error;
+
+  // New boxes (new numbers) when the count or the pickup day changed
+  let boxes = oldBoxes;
+  if (plan.boxesChanged || jobId !== oldJob) {
+    await s.from("boxes").delete().eq("shipment_id", ship.id);
+    boxes = await numberBoxes(s, ship.id, jobId, plan.box_count);
+    await reopenPickup(s, jobId);
+  }
+
+  await refreshJobPrice(s, jobId);
+  await refreshJobStatusWith(s, jobId);
+  if (jobId !== oldJob) {
+    await refreshJobPrice(s, oldJob);
+    const { count } = await s.from("shipments").select("id", { count: "exact", head: true }).eq("job_id", oldJob).neq("status", "cancelled");
+    if (!count) await s.from("jobs").update({ delivery_status: "cancelled" }).eq("id", oldJob);
+    else await refreshJobStatusWith(s, oldJob);
+  }
+
+  const shipment = fresh as ShipmentRow;
+  await queueEvent(s, shipment, boxes, base, "shipment.updated");
+  const forDriver = plan.lines.filter((l) => !l.startsWith("Price:"));
+  if (forDriver.length) {
+    await driverAlert(s, {
+      kind: "changed",
+      title: `✏️ ${client.name} changed a delivery`,
+      body: `${who({ ...ship }, oldBoxes)}\n${forDriver.join("\n")}${plan.labelsChanged && ship.status !== "scheduled" ? "\nThe label on the box still shows the old details." : ""}${jobId !== oldJob || plan.boxesChanged ? "\nNew box numbers: " + boxes.map((b) => b.number).join(", ") : ""}`,
+      job_id: jobId, stop_id: ship.stop_id,
+    });
+  }
+  return { ok: true, shipment, boxes, labelsChanged: plan.labelsChanged };
 }
 
 /**
@@ -300,10 +433,10 @@ export async function markArrivingSoon(s: SupabaseClient, stopIds: string[], bas
 
 // ---------- Status updates to the customer's server ----------
 
-export async function queueEvent(s: SupabaseClient, ship: ShipmentRow, boxes: BoxRow[], base: string) {
+export async function queueEvent(s: SupabaseClient, ship: ShipmentRow, boxes: BoxRow[], base: string, eventName?: string) {
   const client = await clientForContact(s, ship.customer_id);
   if (!client || !webhookOf(client)) return;
-  const event = `shipment.${ship.status}`;
+  const event = eventName || `shipment.${ship.status}`;
   const { data } = await s.from("webhook_events").insert({ shipment_id: ship.id, client_id: client.id, event, payload: {} }).select("id, created_at").single();
   if (!data) return;
   const payload = { id: data.id, event, created_at: data.created_at, shipment: shipmentJson(ship, boxes, base) };
