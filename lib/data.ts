@@ -102,7 +102,7 @@ export async function setStopDone(stopId: string, jobId: string, done: boolean):
 
 // ---------- Gemsli boxes ----------
 export type BoxInfo = {
-  id: string; shipment_id: string; job_id: string; number: number; box_of: number; code: string;
+  id: string; shipment_id: string; job_id: string; number: number; box_of: number; code: string; label_id?: string | null;
   scanned_in_at: string | null; scanned_out_at: string | null;
   shipments: { stop_id: string | null; status: string; recipient_name: string; address: string; box_count: number };
 };
@@ -111,7 +111,7 @@ export type BoxInfo = {
 export async function loadBoxes(jobIds: string[]): Promise<BoxInfo[]> {
   if (!jobIds.length) return [];
   const { data } = await sb().from("boxes")
-    .select("id, shipment_id, job_id, number, box_of, code, scanned_in_at, scanned_out_at, shipments!inner(stop_id, status, recipient_name, address, box_count)")
+    .select("id, shipment_id, job_id, number, box_of, code, label_id, scanned_in_at, scanned_out_at, shipments!inner(stop_id, status, recipient_name, address, box_count)")
     .in("job_id", jobIds).neq("shipments.status", "cancelled").order("number").limit(5000);
   return (data || []) as any;
 }

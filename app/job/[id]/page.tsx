@@ -9,7 +9,7 @@ import PaymentSheet from "@/components/PaymentSheet";
 import EditPaymentSheet from "@/components/EditPaymentSheet";
 import { sb } from "@/lib/supabase-browser";
 import { draftPatternKey, loadBoxes, loadContacts, loadJobs, photoUrls, savePreferredPrice, setStopDone, textDelivered, textPhoto, type BoxInfo } from "@/lib/data";
-import { missingNumbers, numberRanges } from "@/lib/shipments-core";
+import { missingNumbers, numberRanges, prettyBoxId } from "@/lib/shipments-core";
 import type { Contact, JobFull } from "@/lib/types";
 import { money } from "@/lib/money";
 import { niceDate } from "@/lib/dates";
@@ -173,7 +173,7 @@ export default function JobPage() {
             {(() => {
               const mine = s.kind === "pickup" ? boxes : boxes.filter((b) => b.shipments.stop_id === s.id);
               if (!mine.length || (s.kind === "pickup" && mine.length > 40)) return null;
-              return <div className="box-nums">{mine.map((b) => <span key={b.id} className={b.scanned_out_at ? "out" : b.scanned_in_at ? "in" : ""}>{b.number}</span>)}</div>;
+              return <div className="box-nums">{mine.map((b) => <span key={b.id} className={b.scanned_out_at ? "out" : b.scanned_in_at ? "in" : ""}>{b.label_id ? prettyBoxId(b.label_id) : b.number}</span>)}</div>;
             })()}
             {sp.length > 0 && (
               <div className="photos">

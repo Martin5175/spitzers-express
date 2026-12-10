@@ -13,7 +13,7 @@ Book a delivery, get Spitzer's Express labels back for your Zebra printer, give 
 3. You get back one **4×6 label per box** as ZPL. Send it straight to the Zebra printer; all labels for the delivery print in one go.
 4. The driver picks up everything for that day from your place, scanning each box. You get status updates as things happen.
 
-All of your deliveries for one day are one pickup from you. Box numbers count up through the whole day (1, 2, 3 …), so the driver can find any box by its big number. Each label also has a black shape for the delivery day (circle Sun, square Mon, triangle Tue, diamond Wed, star Thu, hexagon Fri) so a box from another day stands out.
+All of your deliveries for one day are one pickup from you. Every box gets its own **box ID**, like `GE-121001`: your 2 letters, the pickup day's month and day, and the box's place in that day's count (01, 02, 03 …). It never repeats on the same day, and it's what the driver scans or types. Each label also has a black shape for the delivery day (circle Sun, square Mon, triangle Tue, diamond Wed, star Thu, hexagon Fri) so a box from another day stands out.
 
 ## Book a delivery
 
@@ -64,7 +64,7 @@ Answer: `201 Created` (or `200` if that reference was already booked, with `"alr
   "total": 18.5,
   "boxes_total": 4,
   "boxes": [
-    { "number": 5, "box_of": 1, "code": "AB23CD45EF", "tracking_url": "https://YOUR-SPITZERS-APP/b/AB23CD45EF", "scanned_at_pickup": null, "scanned_at_delivery": null }
+    { "box_id": "GE121005", "number": 5, "box_of": 1, "code": "AB23CD45EF", "tracking_url": "https://YOUR-SPITZERS-APP/b/AB23CD45EF", "scanned_at_pickup": null, "scanned_at_delivery": null }
   ],
   "missing_at_pickup": [],
   "picked_up_at": null,
@@ -89,12 +89,24 @@ If you want the boxes picked up before the delivery day, send a `pickup_date` ea
 
 - **Holding fee:** $3 per box for every day between pickup and delivery. 4 boxes picked up Monday and delivered Wednesday: 4 × 2 × $3 = $24.
 - The answer shows it as `hold_fee`; `total` is `price` + `hold_fee`.
-- The label shows the delivery day and its shape. The box numbers belong to the pickup day.
+- The label shows the delivery day and its shape. The box IDs carry the pickup day.
 - If a change later moves the delivery day after the boxes were picked up, the holding fee is worked out again.
+
+## Labels
+
+Each 4×6 label has, from top to bottom:
+
+- A title bar: **GEMSLI DELIVERY** on Gemsli's labels, **SPITZER'S EXPRESS** on everyone else's.
+- Your logo, FROM, your REF (order number) and the BOX ID, with the QR code on the right.
+- The customer's name, address, phone and note, in big letters on the left.
+- On the right: the delivery day's shape with the day inside, the date, the area (MONROE, MONSEY, BORO PARK, WILLIAMSBURG) and the box ID under BOX NUMBER.
+- At the bottom: BOX 1 OUT OF 4.
+
+`boxes[].box_id` is the ID without the dash (`GE121005`); the label prints it as `GE-121005`.
 
 ## Reprint labels
 
-`GET /api/v1/shipments/{id, tracking number or reference}/label` returns the raw ZPL. Add `?box=5` for only box number 5.
+`GET /api/v1/shipments/{id, tracking number or reference}/label` returns the raw ZPL. Add `?box=GE121005` for only that box.
 
 ## Tracking
 
@@ -140,7 +152,7 @@ You can change `pickup_date`, `delivery_date`, `recipient.name`, `recipient.phon
 **The answer** is the delivery as above, plus:
 
 - `changed`: what changed, in words.
-- `labels_changed`: `true` if anything printed on the label changed (dates, name, phone, address, instructions, number of boxes). If the boxes are still with you, print the new `label.zpl` and put it on in place of the old one. If the pickup day or the number of boxes changed, the box numbers are new.
+- `labels_changed`: `true` if anything printed on the label changed (dates, name, phone, address, instructions, number of boxes). If the boxes are still with you, print the new `label.zpl` and put it on in place of the old one. If the pickup day or the number of boxes changed, the box IDs are new.
 - `label`: the labels as they are now.
 
 The driver gets a message in his app about every change.
@@ -170,7 +182,7 @@ Set your webhook address in the client portal. You get a signing secret there (`
 | `shipment.arriving_soon` | The driver started the route for that area (Monroe, Monsey, Borough Park, Williamsburg). Use it to tell your customer "arriving soon". |
 | `shipment.delivered` | The driver marked it delivered. `delivered_at` has the time and each box's `scanned_at_delivery` shows which were scanned at the door. |
 | `shipment.cancelled` | It was cancelled. |
-| `shipment.updated` | You changed it (`PATCH`). `shipment` shows it after the change. |
+| `shipment.updated` | You changed it (`PATCH`), or we moved its delivery to today because it wasn't delivered on its day (no charge for that). `shipment` shows it after the change. |
 | `shipment.scheduled` | Only if the driver undid a pickup by mistake. Statuses can go back when the driver corrects a tap; always use the latest. |
 
 - Answer with any `2xx` within 8 seconds. Otherwise it is sent again about every 5 minutes, up to 20 times, keeping each delivery's updates in order.

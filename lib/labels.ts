@@ -1,13 +1,13 @@
 // Spitzer's Express box labels for a Zebra 4×6 printer (ZPL, 203 dpi = 812 × 1218 dots).
-// Each box gets one label: a huge box number, a black shape for the delivery day, the address and a QR code.
+// Each box gets one label: who it's from (logo, title), the customer big, a black shape for the delivery day,
+// the area, the box ID (GE-121001) and a QR code.
 import { DAY_SHAPES, shortDate, weekdayOf, type Weekday } from "./shipments-core.ts";
 
 export type LabelBox = {
-  number: number;          // big number, counted per day
-  boxOf: number;           // 2 …
-  boxCount: number;        // … of 4 for this address
-  code: string;
-  url: string;             // what the QR code opens
+  boxId: string;           // GE-121001: printed under BOX NUMBER, and typed or read when scanning
+  boxOf: number;           // box 2 …
+  boxCount: number;        // … out of 4 for this address
+  url: string;             // what the QR code opens (the box's tracking page)
   date: string;            // delivery date YYYY-MM-DD
   recipientName: string;
   address: string;
@@ -15,8 +15,9 @@ export type LabelBox = {
   instructions?: string | null;
   area?: string | null;
   reference: string;
-  from: string;
-  businessName: string;
+  from: string;            // the business sending it (Gemsli)
+  title: string;           // big bar on top: "GEMSLI DELIVERY", otherwise "Spitzer's Express"
+  logo?: string | null;    // the sender's logo as ZPL ^GFA, about 200 dots tall
   businessPhone?: string | null;
 };
 
@@ -98,47 +99,92 @@ export function dayShape(day: Weekday, size = 248): { gf: string; textY: number 
 const shapeCache = new Map<Weekday, { gf: string; textY: number }>();
 
 // ---------- One label ----------
+//
+//  ┌──────────────────────────────┐
+//  │        GEMSLI DELIVERY       │  title bar
+//  │ [logo] FROM / REF / BOX ID   QR │
+//  │──────────────────────────────│
+//  │  Customer name     ★ THU     │  customer info big on the left,
+//  │  address           DEC 10    │  day shape, date, area and box ID on the right
+//  │  phone            [MONROE]   │
+//  │  note           BOX NUMBER:  │
+//  │                  GE-121001   │
+//  │──────────────────────────────│
+//  │        BOX 1 OUT OF 1        │
+//  └──────────────────────────────┘
+
+/** Font width so a line of text fits `room` dots (the built-in font is about 0.6 of its width setting per letter). */
+function fit(text: string, room: number, h: number, wMax: number): [number, number] {
+  const w = Math.min(wMax, Math.floor(room / (Math.max(text.length, 1) * 0.6)));
+  return [Math.min(h, Math.round(w * 1.15)), w];
+}
+
+/** About how many lines a text takes in a box `room` dots wide (letters about 0.55 of the font width). */
+function linesFor(text: string, room: number, w: number, max: number): number {
+  const per = Math.max(1, Math.floor(room / (w * 0.55)));
+  let lines = 1, cur = 0;
+  for (const word of text.split(" ")) {
+    const need = cur ? cur + 1 + word.length : word.length;
+    if (need <= per || !cur) cur = need;
+    else { lines++; cur = word.length; }
+  }
+  return Math.min(lines, max);
+}
 
 export function boxLabelZpl(b: LabelBox): string {
   const day = weekdayOf(b.date);
-  if (!shapeCache.has(day)) shapeCache.set(day, dayShape(day));
+  if (!shapeCache.has(day)) shapeCache.set(day, dayShape(day, 270));
   const shape = shapeCache.get(day)!;
-  const num = String(b.number);
-  // as big as fits in the left 520 dots
-  const [nh, nw] = num.length <= 2 ? [430, 390] : num.length === 3 ? [320, 270] : [240, 200];
+  const title = zplText(b.title, 30).toUpperCase();
+  const [th, tw] = fit(title, 770, 96, 84);
   const name = zplText(b.recipientName, 60) || "(name in app)";
   const area = areaLabel(b.area);
+  const id = zplText(b.boxId, 14);
+  const [ih, iw] = fit(id, 300, 70, 60);
+  const bottom = `BOX ${b.boxOf} OUT OF ${b.boxCount}`;
+  const [bh, bw] = fit(bottom, 780, 100, 86);
+  const tx = b.logo ? 196 : 30; // the FROM lines sit right of the logo
+  const L = 24, LW = 450;       // customer info column
+  const R = 494, RW = 296;      // day, area and box ID column
+  // Customer info, stacked by how many lines each part takes
+  const addr = zplText(b.address, 160), phone = zplText(b.phone, 30), note = zplText(b.instructions, 110);
+  let y = 470;
+  const nameY = y; y += linesFor(name, LW, 54, 2) * 68 + 14;
+  const addrY = y; y += linesFor(addr, LW, 44, 4) * 58 + 14;
+  const phoneY = y; if (phone) y += 64;
+  const noteY = y;
   const lines = [
     "^XA",
     "^CI28",
     `^PW${W}`, `^LL${H}`, "^LH0,0",
-    // brand bar
-    `^FO0,0^GB${W},104,104^FS`,
-    `^FO0,20^FR^A0N,74,66^FB${W},1,0,C^FD${zplText(b.businessName, 40).toUpperCase()}^FS`,
-    // box number
-    "^FO34,122^A0N,40,36^FDBOX^FS",
-    `^FO10,${num.length <= 2 ? 160 : 210}^A0N,${nh},${nw}^FB520,1,0,C^FD${num}^FS`,
-    `^FO10,598^A0N,42,38^FB520,1,0,C^FD${b.boxOf} of ${b.boxCount} for this address^FS`,
-    // day shape with the day's letters inside, date and area under it
-    `^FO548,128${shape.gf}^FS`,
-    `^FO548,${128 + Math.round(shape.textY)}^FR^A0N,68,60^FB248,1,0,C^FD${day}^FS`,
-    `^FO530,392^A0N,52,46^FB282,1,0,C^FD${shortDate(b.date)}^FS`,
-    area ? `^FO548,456^GB248,64,4^FS` : "",
-    area ? `^FO552,468^A0N,44,${Math.min(38, Math.floor(330 / area.length))}^FB240,1,0,C^FD${area}^FS` : "",
-    // recipient
-    "^FO24,654^GB764,4,4^FS",
-    "^FO30,672^A0N,32,28^FDTO:^FS",
-    `^FO30,708^A0N,62,54^FB752,1,0,L^FD${name}^FS`,
-    `^FO30,782^A0N,46,40^FB752,3,6,L^FD${zplText(b.address, 160)}^FS`,
-    b.phone ? `^FO30,940^A0N,40,36^FD${zplText(b.phone, 30)}^FS` : "",
-    b.instructions ? `^FO30,986^A0N,28,26^FB752,1,0,L^FDNote: ${zplText(b.instructions, 80)}^FS` : "",
-    "^FO24,1022^GB764,3,3^FS",
-    // QR code (opens the job in the app) and where it's from
-    `^FO24,1030^BQN,2,5^FDMA,${zplText(b.url, 120)}^FS`,
-    `^FO236,1044^A0N,36,32^FB560,1,0,L^FDFROM: ${zplText(b.from, 40).toUpperCase()}^FS`,
-    `^FO236,1088^A0N,30,28^FB560,1,0,L^FDREF: ${zplText(b.reference, 40)}^FS`,
-    `^FO236,1128^A0N,30,28^FDBOX ID: ${zplText(b.code, 20)}^FS`,
-    `^FO236,1168^A0N,28,26^FB560,1,0,L^FD${zplText([b.businessName, b.businessPhone].filter(Boolean).join("  "), 60)}^FS`,
+    // title bar
+    `^FO0,0^GB${W},140,140^FS`,
+    `^FO0,${Math.round(70 - th / 2) + 4}^FR^A0N,${th},${tw}^FB${W},1,0,C^FD${title}^FS`,
+    // who it's from, with their logo, and the QR code on the right
+    b.logo ? `^FO30,170${b.logo}^FS` : "",
+    `^FO${tx},196^A0N,40,34^FB${548 - tx},1,0,L^FDFROM: ${zplText(b.from, 30).toUpperCase()}^FS`,
+    `^FO${tx},250^A0N,34,30^FB${548 - tx},1,0,L^FDREF: ${zplText(b.reference, 30)}^FS`,
+    `^FO${tx},300^A0N,34,30^FB${548 - tx},1,0,L^FDBOX ID: ${id}^FS`,
+    `^FO566,152^BQN,2,7^FDMA,${zplText(b.url, 120)}^FS`,
+    "^FO24,404^GB764,4,4^FS",
+    // the customer, big
+    `^FO${L},428^A0N,30,28^FB${LW},1,0,C^FDCUSTOMER INFO:^FS`,
+    `^FO${L},${nameY}^A0N,64,54^FB${LW},2,4,C^FD${name}^FS`,
+    `^FO${L},${addrY}^A0N,52,44^FB${LW},4,6,C^FD${addr}^FS`,
+    phone ? `^FO${L},${phoneY}^A0N,50,44^FB${LW},1,0,C^FD${phone}^FS` : "",
+    note ? `^FO${L},${noteY}^A0N,34,30^FB${LW},${Math.max(1, Math.min(3, Math.floor((1036 - noteY) / 38)))},4,C^FD${note}^FS` : "",
+    // day shape with the day inside, the date, the area, the box ID
+    `^FO${R + 13},424${shape.gf}^FS`,
+    `^FO${R + 13},${424 + Math.round(shape.textY)}^FR^A0N,72,62^FB270,1,0,C^FD${day}^FS`,
+    `^FO${R},704^A0N,44,40^FB${RW},1,0,C^FD${shortDate(b.date)}^FS`,
+    area ? `^FO${R + 8},760^GB${RW - 16},76,4^FS` : "",
+    area ? `^FO${R + 12},776^A0N,48,${Math.min(42, Math.floor(440 / area.length))}^FB${RW - 24},1,0,C^FD${area}^FS` : "",
+    `^FO${R},862^A0N,34,30^FB${RW},1,0,C^FDBOX NUMBER:^FS`,
+    `^FO${R},904^A0N,${ih},${iw}^FB${RW},1,0,C^FD${id}^FS`,
+    // how many boxes go to this address
+    "^FO24,1046^GB764,4,4^FS",
+    `^FO0,${1066 + Math.round((100 - bh) / 2)}^A0N,${bh},${bw}^FB${W},1,0,C^FD${bottom}^FS`,
+    `^FO0,1184^A0N,24,22^FB${W},1,0,C^FD${zplText(["Delivered by Spitzer's Express", b.businessPhone].filter(Boolean).join("  "), 70)}^FS`,
     "^XZ",
   ];
   return lines.filter(Boolean).join("\n");

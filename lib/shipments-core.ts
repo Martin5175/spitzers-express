@@ -44,6 +44,34 @@ export function codeFromQr(text: string | null | undefined): string | null {
   return null;
 }
 
+// ---------- Box IDs on the labels: GE121001 ----------
+
+/** The 2 letters a customer's box IDs start with: the first 2 letters of its name (Gemsli → GE). */
+export function prefixFrom(name: string | null | undefined): string {
+  const letters = (name || "").normalize("NFKD").replace(/[^A-Za-z]/g, "").toUpperCase();
+  return (letters + "XX").slice(0, 2);
+}
+
+/**
+ * A box's ID: the customer's letters, the pickup day's month and day, and the box's place in that
+ * day's count for the customer, at least 2 digits. Gemsli, Dec 10, first box → GE121001.
+ */
+export function boxLabelId(prefix: string, pickupDateISO: string, n: number): string {
+  return prefix.toUpperCase() + pickupDateISO.slice(5, 7) + pickupDateISO.slice(8, 10) + String(n).padStart(2, "0");
+}
+
+/** "GE121001" → "GE-121001", as printed. */
+export function prettyBoxId(id: string): string {
+  const m = id.match(/^([A-Z]+)(\d+)$/);
+  return m ? `${m[1]}-${m[2]}` : id;
+}
+
+/** What the driver typed ("ge-1210 01") as a box ID, or null if it can't be one. */
+export function cleanBoxId(text: string | null | undefined): string | null {
+  const t = String(text || "").toUpperCase().replace(/[\s-]/g, "");
+  return /^[A-Z]{2}\d{6,7}$/.test(t) ? t : null;
+}
+
 // ---------- Checking what Gemsli sends ----------
 
 export type ShipmentInput = {
