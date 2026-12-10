@@ -5,7 +5,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { detectArea } from "./areas";
 import { labelsZpl, type LabelBox } from "./labels";
 import { refreshJobStatusWith } from "./jobs-core";
-import { HOLD_FEE_PER_BOX_PER_DAY, cleanTrackingNumber, holdFee, missingNumbers, newBoxCode, shipmentStatus, shortDate, type ChangePlan, type ShipmentInput, type ShipmentStatus } from "./shipments-core";
+import { HOLD_FEE_PER_BOX_PER_DAY, boxLabelId, cleanTrackingNumber, prefixFrom, prettyBoxId, holdFee, missingNumbers, newBoxCode, shipmentStatus, shortDate, type ChangePlan, type ShipmentInput, type ShipmentStatus } from "./shipments-core";
 import { looksLikeApiKey, sameText, sha256 } from "./apiKeys";
 
 /** The name of the first API customer, whose key can also be set in Vercel (GEMSLI_API_KEY). */
@@ -14,7 +14,11 @@ export const GEMSLI_NAME = () => process.env.GEMSLI_CUSTOMER_NAME || "Gemsli";
 export type ApiClient = {
   id: string; name: string; contact_id: string; login_emails: string[]; pickup_address: string | null;
   webhook_url: string | null; webhook_secret: string | null; uses_env_settings: boolean; created_at: string;
+  label_title?: string | null; label_prefix?: string | null; label_logo?: string | null;
 };
+
+/** The letters this customer's box IDs start with (GE for Gemsli). */
+export const prefixOf = (c: Pick<ApiClient, "name" | "label_prefix">) => (c.label_prefix || prefixFrom(c.name)).toUpperCase();
 
 /**
  * Who is calling, from the "Authorization: Bearer <key>" header:
@@ -81,7 +85,7 @@ export type ShipmentRow = {
   price: number; box_count: number; status: ShipmentStatus; arriving_soon_at: string | null; picked_up_at: string | null;
   delivered_at: string | null; cancelled_at: string | null; created_at: string; tracking_number: string;
 };
-export type BoxRow = { id: string; shipment_id: string; job_id: string; number: number; box_of: number; code: string; scanned_in_at: string | null; scanned_out_at: string | null };
+export type BoxRow = { id: string; shipment_id: string; job_id: string; number: number; box_of: number; code: string; label_id?: string | null; scanned_in_at: string | null; scanned_out_at: string | null };
 
 /** The customer record for GEMSLI_CUSTOMER_NAME. Made the first time if it isn't there (photo texts off: Gemsli tells its own customers). */
 export async function gemsliContact(s: SupabaseClient): Promise<{ id: string; name: string }> {
@@ -180,7 +184,7 @@ export async function createShipment(s: SupabaseClient, client: ApiClient, input
     throw e2;
   }
 
-  const boxes = await numberBoxes(s, ship.id, jobId, input.boxes);
+  const boxes = await numberBoxes(s, ship.id, jobId, input.boxes, prefixOf(client), input.pickup_date);
 
   // A pickup that was already done needs another trip for the new boxes
   await reopenPickup(s, jobId);
@@ -193,12 +197,15 @@ function stopInstructions(boxes: number, instructions: string | null): string {
   return [`📦 ${boxes} box${boxes > 1 ? "es" : ""}`, instructions].filter(Boolean).join(" · ");
 }
 
-/** Makes one numbered box per label. Numbers carry on from the job's last box. Two bookings at once can clash, so try again. */
-async function numberBoxes(s: SupabaseClient, shipmentId: string, jobId: string, count: number): Promise<BoxRow[]> {
+/**
+ * Makes one numbered box per label. Numbers carry on from the job's (customer's pickup day's) last box,
+ * and each box's ID is made from it: GE121001. Two bookings at once can clash, so try again.
+ */
+async function numberBoxes(s: SupabaseClient, shipmentId: string, jobId: string, count: number, prefix: string, pickupDate: string): Promise<BoxRow[]> {
   for (let attempt = 0; attempt < 6; attempt++) {
     const { data: last } = await s.from("boxes").select("number").eq("job_id", jobId).order("number", { ascending: false }).limit(1);
     const start = (last?.[0]?.number ?? 0) + 1;
-    const rows = Array.from({ length: count }, (_, i) => ({ shipment_id: shipmentId, job_id: jobId, number: start + i, box_of: i + 1, code: newBoxCode() }));
+    const rows = Array.from({ length: count }, (_, i) => ({ shipment_id: shipmentId, job_id: jobId, number: start + i, box_of: i + 1, code: newBoxCode(), label_id: boxLabelId(prefix, pickupDate, start + i) }));
     const { data, error } = await s.from("boxes").insert(rows).select("*");
     if (!error) return ((data || []) as BoxRow[]).sort((a, b) => a.number - b.number);
     if ((error as any).code !== "23505") throw error;
@@ -228,12 +235,14 @@ export async function findShipment(s: SupabaseClient, client: ApiClient, key: st
   return pick(base().eq("reference", key));
 }
 
-export function labelFor(ship: ShipmentRow, boxes: BoxRow[], base: string, from: string): string {
+export function labelFor(ship: ShipmentRow, boxes: BoxRow[], base: string, client: ApiClient): string {
   return labelsZpl(boxes.map((b): LabelBox => ({
-    number: b.number, boxOf: b.box_of, boxCount: ship.box_count, code: b.code, url: `${base}/b/${b.code}`,
+    boxId: prettyBoxId(b.label_id || boxLabelId(prefixOf(client), ship.pickup_date || ship.delivery_date, b.number)),
+    boxOf: b.box_of, boxCount: ship.box_count, url: `${base}/b/${b.code}`,
     date: ship.delivery_date, recipientName: ship.recipient_name, address: ship.address, phone: ship.recipient_phone,
-    instructions: ship.instructions, area: ship.area, reference: ship.reference, from,
-    businessName: "Spitzer's Express", businessPhone: process.env.BUSINESS_PHONE || null,
+    instructions: ship.instructions, area: ship.area, reference: ship.reference, from: client.name,
+    title: client.label_title || "Spitzer's Express", logo: client.label_logo || null,
+    businessPhone: process.env.BUSINESS_PHONE || "845-781-6392",
   })));
 }
 
@@ -254,7 +263,7 @@ export function shipmentJson(ship: ShipmentRow, boxes: BoxRow[], base: string) {
     hold_fee: Number(ship.hold_fee || 0),
     total: Math.round((Number(ship.price) + Number(ship.hold_fee || 0)) * 100) / 100,
     boxes_total: ship.box_count,
-    boxes: boxes.map((b) => ({ number: b.number, box_of: b.box_of, code: b.code, tracking_url: `${track}/b/${b.code}`, scanned_at_pickup: b.scanned_in_at, scanned_at_delivery: b.scanned_out_at })),
+    boxes: boxes.map((b) => ({ box_id: b.label_id || null, number: b.number, box_of: b.box_of, code: b.code, tracking_url: `${track}/b/${b.code}`, scanned_at_pickup: b.scanned_in_at, scanned_at_delivery: b.scanned_out_at })),
     missing_at_pickup: ship.status === "scheduled" ? [] : missingNumbers(boxes, "in"),
     picked_up_at: ship.picked_up_at,
     arriving_soon_at: ship.status === "arriving_soon" || ship.status === "delivered" ? ship.arriving_soon_at : null,
@@ -277,6 +286,38 @@ export async function cancelShipment(s: SupabaseClient, ship: ShipmentRow, base:
   if (!count) await s.from("jobs").update({ delivery_status: "cancelled" }).eq("id", ship.job_id);
   else await refreshJobStatusWith(s, ship.job_id);
   return { ok: true };
+}
+
+// ---------- Late drop-offs ----------
+
+/**
+ * The driver didn't get to these stops on their day: they move to `today`. Deliveries on them get
+ * today as their delivery date and the customer is told (shipment.updated). No charge: a holding fee
+ * only comes from a change the customer makes. A note goes on the job.
+ */
+export async function moveStopsToDay(s: SupabaseClient, stopIds: string[], today: string, base: string, why = "not delivered that day"): Promise<number> {
+  if (!stopIds.length) return 0;
+  const { data: stops } = await s.from("stops").select("id, job_id, status, deliver_on, jobs(job_date, notes)").in("id", stopIds).eq("status", "pending");
+  const list = (stops || []) as any[];
+  if (!list.length) return 0;
+  await s.from("stops").update({ deliver_on: today }).in("id", list.map((x) => x.id));
+
+  const { data: ships } = await s.from("shipments").select("*").in("stop_id", list.map((x) => x.id)).not("status", "in", "(delivered,cancelled)").lt("delivery_date", today);
+  const now = new Date().toISOString();
+  for (const ship of (ships || []) as ShipmentRow[]) {
+    const { data: fresh } = await s.from("shipments").update({ delivery_date: today, changed_at: now }).eq("id", ship.id).select("*").single();
+    if (fresh) await queueEvent(s, fresh as ShipmentRow, await boxesOf(s, ship.id), base, "shipment.updated");
+  }
+
+  const nice = (d: string) => new Date(d + "T12:00:00Z").toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
+  for (const jobId of new Set(list.map((x) => x.job_id as string))) {
+    const mine = list.filter((x) => x.job_id === jobId);
+    const was = mine[0].deliver_on || mine[0].jobs?.job_date;
+    const line = `${nice(today)}: ${mine.length} stop${mine.length > 1 ? "s" : ""} moved to today from ${was ? nice(was) : "an earlier day"} (${why}, no charge).`;
+    const notes = mine[0].jobs?.notes;
+    await s.from("jobs").update({ notes: notes ? `${notes}\n${line}` : line }).eq("id", jobId);
+  }
+  return list.length;
 }
 
 // ---------- Route locks and the driver's pop-ups ----------
@@ -360,7 +401,7 @@ export async function changeShipment(s: SupabaseClient, client: ApiClient, ship:
   let boxes = oldBoxes;
   if (plan.boxesChanged || jobId !== oldJob) {
     await s.from("boxes").delete().eq("shipment_id", ship.id);
-    boxes = await numberBoxes(s, ship.id, jobId, plan.box_count);
+    boxes = await numberBoxes(s, ship.id, jobId, plan.box_count, prefixOf(client), plan.pickup_date);
     await reopenPickup(s, jobId);
   }
 
