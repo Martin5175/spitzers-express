@@ -2,8 +2,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "@/components/Shell";
 import { sb } from "@/lib/supabase-browser";
+import { logoToZpl } from "@/lib/zplImage";
+import { prefixFrom } from "@/lib/shipments-core";
 
-type Client = { id: string; name: string; contact_id: string; login_emails: string[]; pickup_address: string | null; webhook_url: string | null; uses_env_settings: boolean };
+type Client = {
+  id: string; name: string; contact_id: string; login_emails: string[]; pickup_address: string | null; webhook_url: string | null; uses_env_settings: boolean;
+  label_title?: string | null; label_prefix?: string | null; label_logo?: string | null; label_logo_png?: string | null;
+};
 
 const splitEmails = (t: string) => [...new Set(t.split(/[\s,;]+/).map((e) => e.trim().toLowerCase()).filter((e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)))];
 
@@ -38,7 +43,7 @@ export default function ApiCustomers() {
         if (error) throw error;
         contactId = data.id;
       }
-      const { error } = await sb().from("api_clients").insert({ name, contact_id: contactId, login_emails: splitEmails(form.emails), pickup_address: form.pickup.trim() || null });
+      const { error } = await sb().from("api_clients").insert({ name, contact_id: contactId, login_emails: splitEmails(form.emails), pickup_address: form.pickup.trim() || null, label_prefix: prefixFrom(name) });
       if (error) throw new Error(error.code === "23505" ? `${name} is already an API customer.` : error.message);
       setForm({ name: "", emails: "", pickup: "" });
       setAdding(false);
@@ -55,6 +60,16 @@ export default function ApiCustomers() {
     const { error } = await sb().from("api_clients").update(patch).eq("id", c.id);
     toast(error ? "Couldn't save" : "Saved");
     load();
+  }
+
+  async function setLogo(c: Client, file: File | null | undefined) {
+    if (!file) return;
+    try {
+      const { gfa, png } = await logoToZpl(file);
+      save(c, { label_logo: gfa, label_logo_png: png });
+    } catch {
+      toast("Couldn't read that picture");
+    }
   }
 
   async function remove(c: Client) {
@@ -97,6 +112,30 @@ export default function ApiCustomers() {
                   if (v !== c.pickup_address) save(c, { pickup_address: v });
                 }} />
               </label>
+              <div className="h2" style={{ fontSize: 15, marginTop: 14 }}>Box labels</div>
+              <label className="f"><span>Title on top of the label (empty = SPITZER&apos;S EXPRESS)</span>
+                <input className="input" defaultValue={c.label_title || ""} placeholder="SPITZER'S EXPRESS" onBlur={(e) => {
+                  const v = e.target.value.trim().toUpperCase() || null;
+                  if (v !== (c.label_title || null)) save(c, { label_title: v });
+                }} />
+              </label>
+              <label className="f"><span>Box IDs start with (2 letters)</span>
+                <input className="input" style={{ width: 90 }} maxLength={2} defaultValue={c.label_prefix || prefixFrom(c.name)} onBlur={(e) => {
+                  const v = e.target.value.toUpperCase().replace(/[^A-Z]/g, "");
+                  if (v.length !== 2) { toast("Use 2 letters"); e.target.value = c.label_prefix || prefixFrom(c.name); return; }
+                  if (list.some((o) => o.id !== c.id && (o.label_prefix || prefixFrom(o.name)) === v)) { toast(`${v} is already used by another customer`); e.target.value = c.label_prefix || prefixFrom(c.name); return; }
+                  if (v !== c.label_prefix) save(c, { label_prefix: v });
+                }} />
+                <span className="muted small">e.g. {(c.label_prefix || prefixFrom(c.name))}-121001: month 12, day 10, box 01 of that day. New boxes only.</span>
+              </label>
+              <div className="f">
+                <span>Logo on the label (black and white)</span>
+                <div className="row" style={{ gap: 10, marginTop: 4 }}>
+                  {c.label_logo_png ? <img src={c.label_logo_png} alt="" style={{ height: 64, border: "1px solid var(--line)", borderRadius: 6, background: "#fff" }} /> : <span className="muted small">No logo</span>}
+                  <label className="btn sm">Upload<input type="file" accept="image/*" className="hidden" onChange={(e) => setLogo(c, e.target.files?.[0])} /></label>
+                  {c.label_logo && <button className="btn sm ghost" onClick={() => save(c, { label_logo: null, label_logo_png: null })}>Remove</button>}
+                </div>
+              </div>
               <div className="muted small" style={{ marginTop: 8 }}>
                 Status updates: {c.webhook_url ? <span className="pub-mono">{c.webhook_url}</span> : c.uses_env_settings ? "set in Vercel (GEMSLI_WEBHOOK_URL)" : "not set yet (they set it in the portal)"}
                 {c.uses_env_settings && <><br />Also accepts the key in Vercel (GEMSLI_API_KEY) until you remove it there.</>}

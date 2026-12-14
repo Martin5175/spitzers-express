@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { checkShipmentInput, daysBetween, holdFee, pickupOpen, planChange, type ShipmentNow } from "../lib/shipments-core.ts";
+import { boxLabelId, checkShipmentInput, cleanBoxId, daysBetween, holdFee, pickupOpen, planChange, prefixFrom, prettyBoxId, type ShipmentNow } from "../lib/shipments-core.ts";
 import { bestOrder } from "../lib/route.ts";
 
 const TODAY = "2026-12-07"; // a Monday
@@ -76,4 +76,18 @@ test("route order: closest stop next, no going back and forth", () => {
   const pos = [0, 5, 1, 3];
   const cost = pos.map((a) => pos.map((b) => Math.abs(a - b)));
   assert.deepEqual(bestOrder(cost), [2, 3, 1]);
+});
+
+test("box IDs: customer letters, pickup month and day, box of the day", () => {
+  assert.equal(prefixFrom("Gemsli"), "GE");
+  assert.equal(prefixFrom("4 Kids Toys"), "KI");
+  assert.equal(prefixFrom("X"), "XX");
+  assert.equal(boxLabelId("GE", "2026-12-10", 1), "GE121001");
+  assert.equal(boxLabelId("GE", "2026-01-05", 12), "GE010512");
+  assert.equal(boxLabelId("GE", "2026-12-10", 104), "GE1210104");
+  assert.equal(prettyBoxId("GE121001"), "GE-121001");
+  assert.equal(cleanBoxId("ge-1210 01"), "GE121001");
+  assert.equal(cleanBoxId("GE1210104"), "GE1210104");
+  assert.equal(cleanBoxId("12"), null);
+  assert.equal(cleanBoxId("https://x/b/AB23CD45EF"), null);
 });

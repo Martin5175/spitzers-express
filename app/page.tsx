@@ -202,8 +202,9 @@ function Today() {
     load();
   }
   async function moveLeftoverToToday() {
-    await sb().from("jobs").update({ job_date: todayISO() }).in("id", leftover);
-    toast("Moved to today");
+    // Gemsli jobs keep their pickup day; their open stops move to today and Gemsli is told (no charge)
+    const r = await fetch("/api/jobs/move-today", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jobIds: leftover }) });
+    toast(r.ok ? "Moved to today" : "Couldn't move them");
     load();
   }
 
@@ -304,7 +305,7 @@ function Today() {
                       <div className="row wrap" style={{ gap: 6 }}>
                         <span className={"tag " + (r.kind === "pickup" ? "pick" : "drop")}>{r.kind === "pickup" ? "Pick up" : "Drop off"}</span>
                         {pickupPending && <span className="tag grey">not picked up yet</span>}
-                        {r.deliver_on && r.job.job_date !== date && <span className="tag grey">held since {niceDate(r.job.job_date)}</span>}
+                        {r.deliver_on && r.job.job_date !== date && <span className="tag grey">from {niceDate(r.job.job_date)}</span>}
                       </div>
                       <Link href={`/job/${r.job_id}`}>
                         <div className="stop-name" style={{ marginTop: 6 }}>{who || "—"}</div>

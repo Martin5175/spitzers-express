@@ -91,9 +91,9 @@ test("missing boxes and number ranges", () => {
 });
 
 const box: LabelBox = {
-  number: 17, boxOf: 2, boxCount: 4, code: "AB23CD45EF", url: "https://app.example.com/b/AB23CD45EF", date: "2026-12-08",
+  boxId: "GE-120817", boxOf: 2, boxCount: 4, url: "https://app.example.com/b/AB23CD45EF", date: "2026-12-08",
   recipientName: "Chaim Cohen", address: "12 Forest Rd, Monroe, NY 10950", phone: "845-555-1234", instructions: "Leave at side door ^XZ",
-  area: "Monroe", reference: "GM-1001", from: "Gemsli", businessName: "Spitzer's Express", businessPhone: "845-781-6392",
+  area: "Monroe", reference: "GM-1001", from: "Gemsli", title: "Spitzer's Express", logo: null, businessPhone: "845-781-6392",
 };
 
 test("label text can't break the printer commands", () => {
@@ -106,17 +106,29 @@ test("label has everything on it", () => {
   const z = boxLabelZpl(box);
   assert.ok(z.startsWith("^XA") && z.endsWith("^XZ"));
   assert.equal((z.match(/\^XA/g) || []).length, 1, "the note can't end the label early");
-  assert.ok(z.includes("^FD17^FS"), "big box number");
-  assert.ok(z.includes("2 of 4 for this address"));
+  assert.ok(z.includes("^FDGE-120817^FS"), "box ID under BOX NUMBER");
+  assert.ok(z.includes("BOX ID: GE-120817"));
+  assert.ok(z.includes("BOX 2 OUT OF 4"));
   assert.ok(z.includes("^FDTUE^FS"), "day in the shape");
   assert.ok(z.includes("DEC 8"));
   assert.ok(z.includes("MONROE"));
   assert.ok(z.includes("Chaim Cohen"));
-  assert.ok(z.includes("^BQN,2,5^FDMA,https://app.example.com/b/AB23CD45EF^FS"), "QR code");
-  assert.ok(z.includes("SPITZER'S EXPRESS"));
+  assert.ok(z.includes("CUSTOMER INFO:"));
+  assert.ok(z.includes("^BQN,2,7^FDMA,https://app.example.com/b/AB23CD45EF^FS"), "QR code");
+  assert.ok(z.includes("^FDSPITZER'S EXPRESS^FS"), "title bar");
+  assert.ok(z.includes("FROM: GEMSLI"));
   assert.ok(z.includes("REF: GM-1001"));
-  const two = labelsZpl([box, { ...box, number: 18, boxOf: 3 }]);
+  assert.ok(!z.includes("^GFA,40,"), "no logo when there's none");
+  const two = labelsZpl([box, { ...box, boxId: "GE-120818", boxOf: 3 }]);
   assert.equal((two.match(/\^XA/g) || []).length, 2, "one label per box, printed in one go");
+});
+
+test("Gemsli label: its own title and logo", () => {
+  const logo = "^GFA,2,2,1,FFFF";
+  const z = boxLabelZpl({ ...box, title: "GEMSLI DELIVERY", logo });
+  assert.ok(z.includes("^FDGEMSLI DELIVERY^FS"));
+  assert.ok(z.includes("^FO30,170" + logo));
+  assert.ok(!z.includes("^FDSPITZER'S EXPRESS^FS"));
 });
 
 test("day shapes are different from each other", () => {

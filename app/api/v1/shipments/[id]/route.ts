@@ -47,7 +47,7 @@ export async function PATCH(req: Request, { params }: Ctx) {
       ...shipmentJson(r.shipment, r.boxes, base),
       changed: checked.plan.lines,
       labels_changed: r.labelsChanged,
-      label: { format: "zpl", size: "4x6", dpi: 203, zpl: labelFor(r.shipment, r.boxes, base, client.name) },
+      label: { format: "zpl", size: "4x6", dpi: 203, zpl: labelFor(r.shipment, r.boxes, base, client) },
     });
   } catch (e: any) {
     console.error("api change", e);

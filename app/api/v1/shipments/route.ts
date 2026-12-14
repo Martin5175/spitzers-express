@@ -21,7 +21,7 @@ export async function POST(req: Request) {
     const base = appUrl(req);
     const { shipment, boxes, existed } = await createShipment(s, client, checked.value);
     return NextResponse.json(
-      { ...shipmentJson(shipment, boxes, base), already_booked: existed, label: { format: "zpl", size: "4x6", dpi: 203, zpl: labelFor(shipment, boxes, base, client.name) } },
+      { ...shipmentJson(shipment, boxes, base), already_booked: existed, label: { format: "zpl", size: "4x6", dpi: 203, zpl: labelFor(shipment, boxes, base, client) } },
       { status: existed ? 200 : 201 }
     );
   } catch (e: any) {

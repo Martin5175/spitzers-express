@@ -5,11 +5,11 @@ import jsQR from "jsqr";
 import Shell, { toast } from "@/components/Shell";
 import DeliverButton from "@/components/DeliverButton";
 import { loadBoxes, loadJobs, setStopDone, type BoxInfo } from "@/lib/data";
-import { codeFromQr, missingNumbers, numberRanges, weekdayOf } from "@/lib/shipments-core";
+import { cleanBoxId, codeFromQr, missingNumbers, numberRanges, prettyBoxId, weekdayOf } from "@/lib/shipments-core";
 import { niceDate } from "@/lib/dates";
 import type { JobFull } from "@/lib/types";
 
-type Result = { kind: "ok" | "dup" | "warn" | "error"; number?: number; message: string };
+type Result = { kind: "ok" | "dup" | "warn" | "error" | "ask"; number?: number; boxId?: string; message: string; ask?: { code?: string; boxId?: string }; answered?: boolean };
 type Shot = { id: number; thumb: string; state: "reading" | "done"; results: Result[] };
 
 const PARALLEL = 3; // photos read at the same time
@@ -155,6 +155,22 @@ function Scan() {
     add(c);
   }
 
+  /** A box from another day: the driver said yes. Sends it again, accepted. */
+  async function answer(shotId: number, i: number, yes: boolean) {
+    const shot = shots.find((x) => x.id === shotId);
+    const res = shot?.results[i];
+    if (!res?.ask) return;
+    if (!yes) {
+      setShot(shotId, { results: shot!.results.map((x, k) => (k === i ? { ...x, kind: "warn", answered: true, message: `${x.boxId || "Box"}: left it.` } : x)) });
+      return;
+    }
+    const r = await send({ ...res.ask, accept: true });
+    setShot(shotId, { results: shot!.results.flatMap((x, k) => (k === i ? r.results : [x])) });
+    buzz(r.results);
+    if (r.pickedUp) toast("✓ All boxes scanned — pickup done");
+    reload();
+  }
+
   async function fromFiles(files: FileList | null) {
     for (const f of Array.from(files || [])) {
       try { add(scaled(await createImageBitmap(f), 2000)); } catch {}
@@ -162,10 +178,12 @@ function Scan() {
     if (fileIn.current) fileIn.current.value = "";
   }
 
-  async function byNumber(n: number) {
+  /** Typed in: a box ID (GE121001) or, on old labels, the box number. */
+  async function byNumber(n: number | string) {
     const id = nextId.current++;
     setShots((list) => [{ id, thumb: "", state: "reading", results: [] }, ...list]);
-    const r = await send({ number: n });
+    const box = typeof n === "string" ? cleanBoxId(n) : null;
+    const r = await send(box ? { boxId: box } : { number: Number(n) });
     setShot(id, { state: "done", results: r.results });
     buzz(r.results);
     if (r.pickedUp) toast("✓ All boxes scanned — pickup done");
@@ -211,8 +229,12 @@ function Scan() {
       </div>
       <div className="btn-row" style={{ marginTop: 8 }}>
         <button className="btn sm" onClick={() => fileIn.current?.click()}>🖼️ Photos already taken</button>
-        <form className="row" style={{ gap: 6 }} onSubmit={(e) => { e.preventDefault(); const n = Number(typed); if (n > 0) { byNumber(n); setTyped(""); } }}>
-          <input className="input" style={{ width: 90, padding: "8px 10px" }} inputMode="numeric" placeholder="Box #" value={typed} onChange={(e) => setTyped(e.target.value.replace(/\D/g, ""))} />
+        <form className="row" style={{ gap: 6 }} onSubmit={(e) => {
+          e.preventDefault();
+          if (cleanBoxId(typed)) byNumber(typed); else if (Number(typed) > 0) byNumber(Number(typed)); else return toast("Type the box ID, e.g. GE-121001");
+          setTyped("");
+        }}>
+          <input className="input" style={{ width: 130, padding: "8px 10px" }} autoCapitalize="characters" placeholder="Box ID" value={typed} onChange={(e) => setTyped(e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, ""))} />
           <button className="btn sm" disabled={!typed}>Add</button>
         </form>
       </div>
@@ -238,7 +260,15 @@ function Scan() {
           {s.thumb ? <img src={s.thumb} alt="" style={{ width: 56, height: 56, objectFit: "cover", borderRadius: 8 }} /> : <div style={{ width: 56, height: 56, display: "grid", placeItems: "center", fontSize: 26 }}>⌨️</div>}
           <div className="grow">
             {s.state === "reading" && <div className="muted">Reading…</div>}
-            {s.results.map((r, i) => (
+            {s.results.map((r, i) => r.kind === "ask" ? (
+              <div key={i} className="note warn" style={{ marginTop: 4 }}>
+                <div style={{ fontWeight: 600 }}>📅 {r.message}</div>
+                <div className="btn-row" style={{ marginTop: 8 }}>
+                  <button className="btn sm primary" onClick={() => answer(s.id, i, true)}>{mode === "in" ? "Yes, pick it up" : "Yes, deliver it"}</button>
+                  <button className="btn sm" onClick={() => answer(s.id, i, false)}>Leave it</button>
+                </div>
+              </div>
+            ) : (
               <div key={i} style={{ fontWeight: r.kind === "ok" ? 700 : 500, color: r.kind === "ok" ? "var(--green)" : r.kind === "dup" ? "var(--muted)" : r.kind === "warn" ? "var(--amber)" : "var(--red)" }}>
                 {r.kind === "ok" ? "✓ " : r.kind === "dup" ? "· " : "⚠️ "}{r.message}
               </div>
@@ -249,13 +279,13 @@ function Scan() {
 
       {mine.length > 0 && (
         <>
-          <div className="h2">{mode === "in" ? "All boxes" : "Boxes for this stop"} <span className="muted small">(tap a number if the photo won&apos;t read)</span></div>
+          <div className="h2">{mode === "in" ? "All boxes" : "Boxes for this stop"} <span className="muted small">(tap a box if the photo won&apos;t read)</span></div>
           <div className="box-grid">
             {mine.map((b) => (
               <button key={b.id} className={"box-chip" + (isDone(b) ? " on" : "")} disabled={isDone(b)}
                 title={`${b.shipments.recipient_name} · ${b.box_of} of ${b.shipments.box_count}`}
-                onClick={() => confirm(`Mark box ${b.number} (${b.shipments.recipient_name}) as scanned?`) && byNumber(b.number)}>
-                {b.number}
+                onClick={() => confirm(`Mark ${b.label_id ? prettyBoxId(b.label_id) : `box ${b.number}`} (${b.shipments.recipient_name}) as scanned?`) && byNumber(b.label_id || b.number)}>
+                {b.label_id ? prettyBoxId(b.label_id) : b.number}
               </button>
             ))}
           </div>
