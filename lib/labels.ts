@@ -19,6 +19,7 @@ export type LabelBox = {
   title: string;           // big bar on top: "GEMSLI DELIVERY", otherwise "Spitzer's Express"
   logo?: string | null;    // the sender's logo as ZPL ^GFA, about 200 dots tall
   businessPhone?: string | null;
+  business?: string | null; // our name in the bottom line: "S.S. Express" on Gemsli's labels, otherwise Spitzer's Express
 };
 
 const W = 812, H = 1218;
@@ -184,7 +185,7 @@ export function boxLabelZpl(b: LabelBox): string {
     // how many boxes go to this address
     "^FO24,1046^GB764,4,4^FS",
     `^FO0,${1066 + Math.round((100 - bh) / 2)}^A0N,${bh},${bw}^FB${W},1,0,C^FD${bottom}^FS`,
-    `^FO0,1184^A0N,24,22^FB${W},1,0,C^FD${zplText(["Delivered by Spitzer's Express", b.businessPhone].filter(Boolean).join("  "), 70)}^FS`,
+    `^FO0,1184^A0N,24,22^FB${W},1,0,C^FD${zplText([`Delivered by ${b.business || "Spitzer's Express"}`, b.businessPhone].filter(Boolean).join("  "), 70)}^FS`,
     "^XZ",
   ];
   return lines.filter(Boolean).join("\n");

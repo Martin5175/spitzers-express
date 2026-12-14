@@ -235,6 +235,16 @@ export async function findShipment(s: SupabaseClient, client: ApiClient, key: st
   return pick(base().eq("reference", key));
 }
 
+/** Gemsli: the customer set up from the env settings, or named Gemsli (same test as update-7's SQL). */
+export function isGemsli(client: Pick<ApiClient, "name" | "uses_env_settings">): boolean {
+  return !!client.uses_env_settings || /^gemsli/i.test(client.name || "");
+}
+
+/** Our name on a customer's labels: only Gemsli's say S.S. Express. */
+export function labelBusinessName(client: Pick<ApiClient, "name" | "uses_env_settings">): string {
+  return isGemsli(client) ? "S.S. Express" : "Spitzer's Express";
+}
+
 export function labelFor(ship: ShipmentRow, boxes: BoxRow[], base: string, client: ApiClient): string {
   return labelsZpl(boxes.map((b): LabelBox => ({
     boxId: prettyBoxId(b.label_id || boxLabelId(prefixOf(client), ship.pickup_date || ship.delivery_date, b.number)),
@@ -242,7 +252,7 @@ export function labelFor(ship: ShipmentRow, boxes: BoxRow[], base: string, clien
     date: ship.delivery_date, recipientName: ship.recipient_name, address: ship.address, phone: ship.recipient_phone,
     instructions: ship.instructions, area: ship.area, reference: ship.reference, from: client.name,
     title: client.label_title || "Spitzer's Express", logo: client.label_logo || null,
-    businessPhone: process.env.BUSINESS_PHONE || "845-781-6392",
+    businessPhone: process.env.BUSINESS_PHONE || "845-781-6392", business: labelBusinessName(client),
   })));
 }
 

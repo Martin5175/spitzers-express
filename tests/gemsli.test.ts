@@ -123,6 +123,12 @@ test("label has everything on it", () => {
   assert.equal((two.match(/\^XA/g) || []).length, 2, "one label per box, printed in one go");
 });
 
+test("only Gemsli's labels say S.S. Express at the bottom", () => {
+  assert.ok(boxLabelZpl(box).includes("Delivered by Spitzer's Express"), "default");
+  const g = boxLabelZpl({ ...box, business: "S.S. Express" });
+  assert.ok(g.includes("Delivered by S.S. Express") && !g.includes("Spitzer"));
+});
+
 test("Gemsli label: its own title and logo", () => {
   const logo = "^GFA,2,2,1,FFFF";
   const z = boxLabelZpl({ ...box, title: "GEMSLI DELIVERY", logo });
