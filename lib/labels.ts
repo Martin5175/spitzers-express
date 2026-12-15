@@ -1,6 +1,7 @@
 // Spitzer's Express box labels for a Zebra 4×6 printer (ZPL, 203 dpi = 812 × 1218 dots).
 // Each box gets one label: who it's from (logo, title), the customer big, a black shape for the delivery day,
 // the area, the box ID (GE-121001) and a QR code.
+import QRCode from "qrcode";
 import { DAY_SHAPES, shortDate, weekdayOf, type Weekday } from "./shipments-core.ts";
 
 export type LabelBox = {
@@ -97,6 +98,31 @@ export function dayShape(day: Weekday, size = 248): { gf: string; textY: number 
   return { gf: `^GFA,${total},${total},${rowBytes},${hex}`, textY };
 }
 
+// ---------- QR code, drawn as a bitmap ----------
+// Not the printer's own ^BQ barcode: printers don't agree on where ^BQ starts (one printed it about 110 dots
+// lower, over the line and the day shape). A ^GFA bitmap lands where it's told, like the logo and the day shape.
+
+/** QR code as ^GFA that fits in `room`×`room` dots, with the size it came out (always ≤ room). */
+export function qrGraphic(text: string, room: number): { gf: string; size: number } {
+  const qr = QRCode.create(text, { errorCorrectionLevel: "M" }).modules;
+  const n = qr.size;
+  const mag = Math.max(1, Math.min(8, Math.floor(room / n)));
+  const s = n * mag, rowBytes = Math.ceil(s / 8);
+  let hex = "";
+  for (let y = 0; y < s; y++) {
+    for (let bx = 0; bx < rowBytes; bx++) {
+      let byte = 0;
+      for (let bit = 0; bit < 8; bit++) {
+        const x = bx * 8 + bit;
+        if (x < s && qr.get(Math.floor(y / mag), Math.floor(x / mag))) byte |= 0x80 >> bit;
+      }
+      hex += byte.toString(16).toUpperCase().padStart(2, "0");
+    }
+  }
+  const total = rowBytes * s;
+  return { gf: `^GFA,${total},${total},${rowBytes},${hex}`, size: s };
+}
+
 const shapeCache = new Map<Weekday, { gf: string; textY: number }>();
 
 // ---------- One label ----------
@@ -144,6 +170,9 @@ export function boxLabelZpl(b: LabelBox): string {
   const [ih, iw] = fit(id, 300, 70, 60);
   const bottom = `BOX ${b.boxOf} OUT OF ${b.boxCount}`;
   const [bh, bw] = fit(bottom, 780, 100, 86);
+  // QR in the top right, between the title bar (140) and the line (404), clear of both and of the FROM lines (548)
+  const qr = qrGraphic(zplText(b.url, 120), 228);
+  const qrX = 788 - qr.size, qrY = 160 + Math.round((228 - qr.size) / 2);
   const tx = b.logo ? 196 : 30; // the FROM lines sit right of the logo
   const L = 24, LW = 450;       // customer info column
   const R = 494, RW = 296;      // day, area and box ID column
@@ -166,7 +195,7 @@ export function boxLabelZpl(b: LabelBox): string {
     `^FO${tx},196^A0N,40,34^FB${548 - tx},1,0,L^FDFROM: ${zplText(b.from, 30).toUpperCase()}^FS`,
     `^FO${tx},250^A0N,34,30^FB${548 - tx},1,0,L^FDREF: ${zplText(b.reference, 30)}^FS`,
     `^FO${tx},300^A0N,34,30^FB${548 - tx},1,0,L^FDBOX ID: ${id}^FS`,
-    `^FO566,152^BQN,2,7^FDMA,${zplText(b.url, 120)}^FS`,
+    `^FO${qrX},${qrY}${qr.gf}^FS`,
     "^FO24,404^GB764,4,4^FS",
     // the customer, big
     `^FO${L},428^A0N,30,28^FB${LW},1,0,C^FDCUSTOMER INFO:^FS`,

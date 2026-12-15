@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { checkShipmentInput, codeFromQr, missingNumbers, newBoxCode, numberRanges, shipmentStatus, weekdayOf, shortDate, addDaysISO } from "../lib/shipments-core.ts";
-import { boxLabelZpl, dayShape, labelsZpl, zplText, type LabelBox } from "../lib/labels.ts";
+import { boxLabelZpl, dayShape, labelsZpl, qrGraphic, zplText, type LabelBox } from "../lib/labels.ts";
+import jsQR from "jsqr";
 
 const TODAY = "2026-12-07"; // a Monday
 
@@ -114,7 +115,7 @@ test("label has everything on it", () => {
   assert.ok(z.includes("MONROE"));
   assert.ok(z.includes("Chaim Cohen"));
   assert.ok(z.includes("CUSTOMER INFO:"));
-  assert.ok(z.includes("^BQN,2,7^FDMA,https://app.example.com/b/AB23CD45EF^FS"), "QR code");
+  assert.ok(!z.includes("^BQ"), "QR is a bitmap, not the printer's own barcode");
   assert.ok(z.includes("^FDSPITZER'S EXPRESS^FS"), "title bar");
   assert.ok(z.includes("FROM: GEMSLI"));
   assert.ok(z.includes("REF: GM-1001"));
@@ -145,4 +146,22 @@ test("day shapes are different from each other", () => {
   const hex = dayShape("SUN", 64).gf.split(",").pop()!;
   const black = [...hex].reduce((n, h) => n + parseInt(h, 16).toString(2).split("1").length - 1, 0);
   assert.ok(Math.abs(black - Math.PI * 30 * 30) < 60, `black dots: ${black}`);
+});
+
+test("label QR code reads back and stays in the top section", () => {
+  for (const url of ["https://app.example.com/b/AB23CD45EF", "https://a-much-longer-domain.example.com/tracking/b/AB23CD45EFGH" + "X".repeat(40)]) {
+    const { gf, size } = qrGraphic(url, 228);
+    assert.ok(size <= 228, "fits between the title bar and the line");
+    const [, total, , rowBytes, hex] = gf.split(",");
+    const rb = Number(rowBytes), rows = Number(total) / rb;
+    const pad = 16, w = size + pad * 2, data = new Uint8ClampedArray(w * w * 4).fill(255);
+    for (let y = 0; y < rows; y++) for (let x = 0; x < size; x++) {
+      const byte = parseInt(hex.substr((y * rb + (x >> 3)) * 2, 2), 16);
+      if (byte & (0x80 >> (x & 7))) { const i = ((y + pad) * w + x + pad) * 4; data[i] = data[i + 1] = data[i + 2] = 0; }
+    }
+    assert.equal(jsQR(data, w, w)?.data, url);
+  }
+  const z = boxLabelZpl(box);
+  const [, x, y] = z.match(/\^FO(\d+),(\d+)\^GFA,\d+,\d+,\d+,[0-9A-F]+\^FS/g)!.map((f) => f.match(/\^FO(\d+),(\d+)/)!).find((m) => Number(m[2]) < 400 && Number(m[1]) > 500)!;
+  assert.ok(Number(x) >= 548 && Number(y) >= 150 && Number(y) + qrGraphic(box.url, 228).size <= 400 && Number(x) + qrGraphic(box.url, 228).size <= 790, "QR below the title bar and above the line");
 });
