@@ -78,7 +78,7 @@ export async function setStrike(docId: string, ranges: { start: number; end: num
 }
 
 async function getSheet(id: string): Promise<any> {
-  const fields = "properties.title,sheets(properties(sheetId,title,hidden),data(rowData(values(formattedValue,effectiveFormat.textFormat.strikethrough,userEnteredFormat.textFormat.strikethrough))))";
+  const fields = "properties.title,sheets(properties(sheetId,title,hidden),data(rowData(values(formattedValue,note,effectiveFormat.textFormat.strikethrough,userEnteredFormat.textFormat.strikethrough))))";
   const r = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(id)}?includeGridData=true&fields=${encodeURIComponent(fields)}`, { headers: { Authorization: `Bearer ${await token()}` } });
   if (!r.ok) throw new Error(await explain(r, "sheet"));
   return r.json();

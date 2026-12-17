@@ -225,7 +225,7 @@ test("google sheet rows", () => {
   assert.equal(rows.length, 3);
   assert.equal(rows[1].struck, true); // empty cells don't count
   assert.equal(rows[2].text, "12/2 | 4014 18th Ave | 2 boxes");
-  assert.equal(rows[2].ai, "Date: 12/2 | Address: 4014 18th Ave | Notes: 2 boxes");
+  assert.equal(rows[2].ai, "ROW 4: Date: 12/2 | Address: 4014 18th Ave | Notes: 2 boxes");
   assert.deepEqual(rows[2].sheet, { sheetId: 7, row: 3, cols: 3 });
 });
 
@@ -243,4 +243,25 @@ test("editing a payment re-splits it: same jobs first, then oldest", () => {
   assert.deepEqual(reallocate(10, ["paid"], open), { allocations: [{ job_id: "paid", amount: 10 }], leftover: 0 });
   // more than everything owed: extra is credit
   assert.equal(reallocate(100, ["paid"], open).leftover, 30);
+});
+
+import { pairSheetRows } from "../lib/docLines.ts";
+
+test("sheet with separate pickup (P) and drop-off rows, linked by notes", () => {
+  const cell = (v: string, note?: string) => ({ formattedValue: v, note });
+  const book = { sheets: [{ properties: { sheetId: 1, title: "Sheet1" }, data: [{ rowData: [
+    { values: [cell("12 Quickway Unit 303"), cell("P"), cell("Horowitz", "to Tversky Brooklyn NY")] },
+    { values: [cell("5 Main St Monsey"), cell(""), cell("Klein")] },
+    { values: [cell("9 Dykes Pk"), cell("P"), cell("Weiss", "to Gold Monsey")] },
+    { values: [cell("20 Grove St"), cell(""), cell("Gold", "Weiss")] },
+    { values: [cell("1234 47th St"), cell(""), cell("Tversky", "Horowitz")] },
+  ] }] }] };
+  const rows = keyLines(rowsFromSheet(book));
+  assert.equal(rows.length, 5);
+  assert.equal(rows[0].pickupRow, true);
+  assert.equal(rows[0].text, "12 Quickway Unit 303 | P | Horowitz"); // notes never change the row's key
+  assert.match(rows[0].ai!, /^PICKUP ROW 1: 12 Quickway Unit 303 \| P \| Horowitz \| NOTE: to Tversky Brooklyn NY$/);
+  assert.match(rows[4].ai!, /^ROW 5: 1234 47th St \| Tversky \| NOTE: Horowitz$/); // first row isn't mistaken for column names
+  const pairs = pairSheetRows(rows).map(([p, d]) => [p.sheet!.row, d.sheet!.row]);
+  assert.deepEqual(pairs, [[0, 4], [2, 3]]); // Klein (row 2) is left alone
 });

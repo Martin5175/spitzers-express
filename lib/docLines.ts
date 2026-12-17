@@ -5,6 +5,8 @@ export type DocPara = {
   text: string; start: number; end: number; struck: boolean;
   sheet?: { sheetId: number; row: number; cols: number }; // Google Sheet row (0-based) to cross out
   ai?: string; // what the AI reads (Sheet rows get their column names)
+  note?: string; // Google Sheet cell notes on this row (e.g. "to Tversky Brooklyn NY")
+  pickupRow?: boolean; // Google Sheet row marked "P": the pickup half of a job
 };
 export type KeyedPara = DocPara & { key: string };
 
@@ -89,6 +91,17 @@ export function sourceKind(id: string) {
   return isSheet(id) ? "Google Sheet" : "Google Doc";
 }
 
+/** A cell that marks a row as the pickup: "P" (also "P.", "PU", "pickup"). */
+export function isPickupMark(v: string): boolean {
+  return /^(p\.?|pu|pick ?up)$/i.test(v.trim());
+}
+
+/** A first row only counts as column names if it looks like headings (no numbers, no notes, no "P"). */
+function looksLikeHeader(vals: string[], cells: any[]): boolean {
+  const filled = vals.filter(Boolean);
+  return filled.length > 0 && !filled.some((v) => /\d/.test(v) || isPickupMark(v)) && !cells.some((c) => c?.note);
+}
+
 /** Every non-empty row of every visible tab of a Google Sheets API spreadsheet (fetched with grid data). */
 export function rowsFromSheet(book: any): DocPara[] {
   const out: DocPara[] = [];
@@ -98,19 +111,64 @@ export function rowsFromSheet(book: any): DocPara[] {
     const name = tab.properties?.title || "";
     const rows: any[] = tab.data?.[0]?.rowData || [];
     let header: string[] | null = null;
+    let first = true;
     rows.forEach((r, row) => {
       const cells: any[] = r?.values || [];
       const vals = cells.map((c) => String(c?.formattedValue ?? "").replace(/\s+/g, " ").trim());
+      const notes = cells.map((c) => String(c?.note ?? "").replace(/\s+/g, " ").trim()).filter(Boolean);
       if (!vals.some(Boolean)) return;
+      // text (and so the row's key) stays the cell values only, so adding or editing a note never makes a row look new
       const text = vals.filter(Boolean).join(" | ");
       const filled = cells.filter((_, i) => vals[i]);
       const struck = filled.every((c) => c?.effectiveFormat?.textFormat?.strikethrough || c?.userEnteredFormat?.textFormat?.strikethrough);
+      const pickupRow = vals.some(isPickupMark);
+      const note = notes.join(" / ") || undefined;
       let ai = text;
-      if (!header) header = vals; // first filled row = column names
-      else ai = vals.map((v, i) => (v ? (header![i] ? `${header![i]}: ${v}` : v) : "")).filter(Boolean).join(" | ");
+      if (first) {
+        first = false;
+        if (looksLikeHeader(vals, cells)) header = vals; // column names
+      } else if (header) ai = vals.map((v, i) => (v ? (header![i] ? `${header![i]}: ${v}` : v) : "")).filter(Boolean).join(" | ");
+      if (note) ai += ` | NOTE: ${note}`;
+      ai = `${pickupRow ? "PICKUP ROW" : "ROW"} ${row + 1}: ${ai}`;
       if (tabs.length > 1) ai = `[${name}] ${ai}`;
-      out.push({ text, start: row, end: row + 1, struck, sheet: { sheetId, row, cols: Math.max(cells.length, 1) }, ai });
+      out.push({ text, start: row, end: row + 1, struck, sheet: { sheetId, row, cols: Math.max(cells.length, 1) }, ai, note, pickupRow });
     });
   }
   return out;
+}
+
+const NOT_NAMES = new Set(["to", "from", "for", "the", "and", "brooklyn", "monsey", "monroe", "ny", "nj", "new", "york", "unit", "apt", "st", "ave", "rd", "pickup", "pick", "up", "drop", "off", "dropoff", "boxes", "box", "bag", "bags", "williamsburg", "boro", "borough", "park", "bp", "flatbush"]);
+const nameWords = (s: string) => normLine(s).replace(/[^a-z0-9 ]/g, " ").split(" ").filter((w) => w.length > 2 && !NOT_NAMES.has(w) && !/^\d+$/.test(w));
+
+/**
+ * Pairs Google Sheet rows written as separate pickup and drop-off rows.
+ * A row marked "P" is the pickup; its note says where it goes ("to Tversky Brooklyn NY").
+ * The drop-off row is the one with that name; its note says where it comes from ("Horowitz" or "from Horowitz").
+ * Returns [pickup, dropoff] pairs; each row is used at most once.
+ */
+export function pairSheetRows<T extends DocPara>(rows: T[]): [T, T][] {
+  const picks = rows.filter((r) => r.sheet && r.pickupRow);
+  const drops = rows.filter((r) => r.sheet && !r.pickupRow);
+  const options: { p: T; d: T; score: number; dist: number }[] = [];
+  for (const p of picks) {
+    const toWords = nameWords((p.note || "").replace(/^\s*to\b/i, ""));
+    const pWords = new Set(nameWords(p.text));
+    for (const d of drops) {
+      const dWords = new Set(nameWords(d.text));
+      const forward = toWords.filter((w) => dWords.has(w)).length; // pickup note names the drop-off row
+      const back = d.note && !/^\s*to\b/i.test(d.note) ? nameWords(d.note.replace(/^\s*from\b/i, "")).filter((w) => pWords.has(w)).length : 0; // drop-off note names the pickup row
+      if (!forward && !back) continue;
+      const dist = d.sheet!.row - p.sheet!.row;
+      options.push({ p, d, score: forward * 2 + back * 2 + (dist > 0 ? 1 : 0), dist: Math.abs(dist) });
+    }
+  }
+  options.sort((a, b) => b.score - a.score || a.dist - b.dist);
+  const used = new Set<T>();
+  const out: [T, T][] = [];
+  for (const o of options) {
+    if (used.has(o.p) || used.has(o.d)) continue;
+    used.add(o.p); used.add(o.d);
+    out.push([o.p, o.d]);
+  }
+  return out.sort((a, b) => a[0].sheet!.row - b[0].sheet!.row);
 }
