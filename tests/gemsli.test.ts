@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { checkShipmentInput, codeFromQr, missingNumbers, newBoxCode, numberRanges, shipmentStatus, weekdayOf, shortDate, addDaysISO } from "../lib/shipments-core.ts";
-import { boxLabelZpl, dayShape, labelsZpl, zplText, type LabelBox } from "../lib/labels.ts";
+import { boxLabelZpl, qrGraphic, dayShape, labelsZpl, zplText, type LabelBox } from "../lib/labels.ts";
 
 const TODAY = "2026-12-07"; // a Monday
 
@@ -114,7 +114,11 @@ test("label has everything on it", () => {
   assert.ok(z.includes("MONROE"));
   assert.ok(z.includes("Chaim Cohen"));
   assert.ok(z.includes("CUSTOMER INFO:"));
-  assert.ok(z.includes("^BQN,2,7^FDMA,https://app.example.com/b/AB23CD45EF^FS"), "QR code");
+  assert.ok(!z.includes("^BQN"), "QR code is a picture, not the printer's QR command");
+  const qr = qrGraphic("https://app.example.com/b/AB23CD45EF");
+  assert.ok(z.includes(qr.gf), "QR code picture");
+  assert.ok(z.includes(`^FO${788 - qr.size},`), "QR code at the right edge");
+  assert.ok(qr.size <= 236, "fits between the title bar and the line");
   assert.ok(z.includes("^FDSPITZER'S EXPRESS^FS"), "title bar");
   assert.ok(z.includes("FROM: GEMSLI"));
   assert.ok(z.includes("REF: GM-1001"));
