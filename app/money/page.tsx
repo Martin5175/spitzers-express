@@ -12,7 +12,7 @@ import { niceDate, todayISO } from "@/lib/dates";
 import { findMatches, norm } from "@/lib/match";
 
 type Owing = { customer_id: string; balance: number; oldest: string | null };
-type InvoiceDue = { customer_id: string; count: number; total: number };
+type InvoiceDue = { customer_id: string; count: number; total: number; weekly: boolean; owed: number };
 type View = "today" | "owe" | "invoices" | "payments";
 
 export default function Money() {
@@ -91,17 +91,22 @@ export default function Money() {
     const d = new Map<string, InvoiceDue>();
     (inv.data || []).forEach((r: any) => {
       if (!r.customer_id) return;
-      const o = d.get(r.customer_id) || { customer_id: r.customer_id, count: 0, total: 0 };
+      const o = d.get(r.customer_id) || { customer_id: r.customer_id, count: 0, total: 0, weekly: false, owed: 0 };
       o.count++; o.total += Number(r.total); d.set(r.customer_id, o);
     });
-    setDue([...d.values()]);
+    // Friday (weekly) customers are always listed, so an invoice can be sent early
+    contacts.filter((c) => c.wants_invoices).forEach((c) => { if (!d.has(c.id)) d.set(c.id, { customer_id: c.id, count: 0, total: 0, weekly: true, owed: 0 }); });
+    d.forEach((o) => { o.weekly = !!contacts.find((c) => c.id === o.customer_id)?.wants_invoices; o.owed = by.get(o.customer_id)?.balance || 0; });
+    setDue([...d.values()].sort((a, b) => b.owed - a.owed));
     setRecent(rec.data || []);
-  }, []);
+  }, [contacts]);
   useEffect(() => { load(); }, [load]);
 
-  async function sendInvoice(cid: string) {
+  async function sendInvoice(cid: string, owed: number) {
+    const c = names[cid];
+    if (!confirm(`Email ${c?.name || "this customer"} an invoice for ${money(owed)} now?`)) return;
     setSending(cid);
-    const r = await fetch("/api/invoice", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ customerId: cid }) });
+    const r = await fetch("/api/invoice", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ customerId: cid, now: true }) });
     const j = await r.json();
     toast(j.message || (j.ok ? "Invoice sent" : "Invoice failed"));
     setSending(null);
@@ -115,7 +120,8 @@ export default function Money() {
 
   const show = (v: View) => !!query || view === v;
   const pick = (v: View) => { setQ(""); setView(view === v ? null : v); window.scrollTo(0, 0); };
-  const invoiceTotal = due.reduce((t, d) => t + d.total, 0);
+  const ready = due.filter((d) => d.owed > 0.004);
+  const invoiceTotal = ready.reduce((t, d) => t + d.owed, 0);
 
   const payRow = (p: any) => (
     <button key={p.id} className="list-item" style={{ marginTop: 6 }} onClick={() => setEditPay(p.id)}>
@@ -140,7 +146,7 @@ export default function Money() {
       <div className="chips scroll" style={{ marginTop: 12 }}>
         <button className={"chip" + (view === "today" && !query ? " on" : "")} onClick={() => pick("today")}>📅 Today</button>
         <button className={"chip" + (view === "owe" && !query ? " on" : "")} onClick={() => pick("owe")}>👥 Who owes{owing.length ? ` · ${owing.length}` : ""}</button>
-        <button className={"chip" + (view === "invoices" && !query ? " on" : "")} onClick={() => pick("invoices")}>📧 Invoices{due.length ? ` · ${due.length}` : ""}</button>
+        <button className={"chip" + (view === "invoices" && !query ? " on" : "")} onClick={() => pick("invoices")}>📧 Invoices{ready.length ? ` · ${ready.length}` : ""}</button>
         <button className={"chip" + (view === "payments" && !query ? " on" : "")} onClick={() => pick("payments")}>🧾 Payments</button>
       </div>
 
@@ -152,7 +158,7 @@ export default function Money() {
             <div className="hero-stats">
               <div><b>{money(totalOwed)}</b><span>owed to you</span></div>
               <div><b>{money(day.received)}</b><span>received today</span></div>
-              <div><b>{due.length}</b><span>invoice{due.length === 1 ? "" : "s"} to send</span></div>
+              <div><b>{ready.length}</b><span>invoice{ready.length === 1 ? "" : "s"} to send</span></div>
             </div>
           </div>
 
@@ -167,7 +173,7 @@ export default function Money() {
             </button>
             <button className="tile" onClick={() => pick("invoices")}>
               {due.length > 0 && <span className="badge">{due.length}</span>}
-              <span className="ic">📧</span><b>Send invoices</b><span>{due.length ? `${due.length} ready · ${money(invoiceTotal)}` : "None waiting right now"}</span>
+              <span className="ic">📧</span><b>Send invoices</b><span>{ready.length ? `${ready.length} ready · ${money(invoiceTotal)}` : "None waiting right now"}</span>
             </button>
             <button className="tile" onClick={() => pick("payments")}>
               <span className="ic">🧾</span><b>Payments</b><span>See, fix or cancel a payment</span>
@@ -213,7 +219,8 @@ export default function Money() {
 
       {show("invoices") && (shownDue.length > 0 || !query) && (
         <>
-          <div className="h2">Invoices to send</div>
+          <div className="h2">Invoices</div>
+          {!query && <div className="muted small" style={{ marginTop: -4, marginBottom: 6 }}>Weekly invoices go out by themselves every Friday morning. Tap “Send invoice now” to email one right away with what they owe today.</div>}
           {!query && due.length === 0 && <div className="card center muted">No invoices waiting 👍</div>}
           {shownDue.map((d) => {
             const c = names[d.customer_id];
@@ -221,11 +228,15 @@ export default function Money() {
             return (
               <div key={d.customer_id} className="card" style={{ marginTop: 8 }}>
                 <div className="row">
-                  <Link href={`/customers/${d.customer_id}`} className="grow"><b>{c?.name || "?"}</b><div className="muted small">{d.count} job{d.count > 1 ? "s" : ""} · {money(d.total)}</div></Link>
-                  {email
-                    ? <button className="btn sm" disabled={sending === d.customer_id} onClick={() => sendInvoice(d.customer_id)}>{sending === d.customer_id ? "Sending…" : "📧 Send"}</button>
-                    : <Link href={`/customers/${d.customer_id}`} className="btn sm ghost">Add email</Link>}
+                  <Link href={`/customers/${d.customer_id}`} className="grow">
+                    <b>{c?.name || "?"}</b>
+                    <div className="muted small">{d.weekly ? "Every Friday" : `Asked for an invoice (${d.count} job${d.count > 1 ? "s" : ""})`}{email ? ` · ${email}` : ""}</div>
+                  </Link>
+                  <b style={{ color: d.owed > 0.004 ? "var(--red)" : undefined, fontSize: 18 }}>{d.owed > 0.004 ? `Owes ${money(d.owed)}` : "Paid up"}</b>
                 </div>
+                {d.owed > 0.004 && (email
+                  ? <button className="btn block" style={{ marginTop: 8 }} disabled={sending === d.customer_id} onClick={() => sendInvoice(d.customer_id, d.owed)}>{sending === d.customer_id ? "Sending…" : `📧 Send invoice now · ${money(d.owed)}`}</button>
+                  : <Link href={`/customers/${d.customer_id}`} className="btn block ghost" style={{ marginTop: 8 }}>Add an email to send invoices</Link>)}
               </div>
             );
           })}

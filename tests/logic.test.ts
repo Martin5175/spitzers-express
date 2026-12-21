@@ -265,3 +265,16 @@ test("sheet with separate pickup (P) and drop-off rows, linked by notes", () => 
   const pairs = pairSheetRows(rows).map(([p, d]) => [p.sheet!.row, d.sheet!.row]);
   assert.deepEqual(pairs, [[0, 4], [2, 3]]); // Klein (row 2) is left alone
 });
+
+test("sheet 'CC' with no amount counts as paid in full", () => {
+  const rows = [
+    ["Date", "Customer Name", "Pick Up Location", "Drop off Location", "Description", "Rate", "Payment Meth", "Payment Status"],
+    ["Nov 5", "Luxury Linen", "16 Arlington", "Williamsburg", "", 45, "CC"],
+    ["", "Sign Up NY", "1 Lemberg", "Monsey", "", 30, "", "cc"],
+  ];
+  const r = parseDeliverySheet("November", rows, 2026);
+  assert.equal(r[0].payment?.amount, 45);
+  assert.equal(r[0].payment?.method, "Card");
+  assert.equal(r[1].payment?.amount, 30);
+  assert.ok(!r[0].flags.some((f) => f.includes("no amount")));
+});
