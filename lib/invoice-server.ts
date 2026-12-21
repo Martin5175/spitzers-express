@@ -7,16 +7,26 @@ const usd = (n: number) => "$" + n.toFixed(2);
  * Builds and emails an invoice for a customer's delivered jobs that haven't been invoiced yet
  * (jobs marked "wants invoice", or all jobs if the customer gets weekly invoices).
  */
-export async function sendInvoice(s: SupabaseClient, customerId: string): Promise<{ ok: boolean; message: string }> {
+export async function sendInvoice(s: SupabaseClient, customerId: string, opts: { now?: boolean } = {}): Promise<{ ok: boolean; message: string }> {
   const { data: c } = await s.from("contacts").select("*").eq("id", customerId).single();
   if (!c) return { ok: false, message: "Customer not found" };
   const to = c.invoice_email || c.email;
   if (!to) return { ok: false, message: `${c.name} has no email — add one on their page` };
 
-  let q = s.from("jobs").select("id, job_date, description, price, invoice_requested, stops(seq, kind, address_text), job_extras(label, amount)")
-    .eq("customer_id", customerId).eq("delivery_status", "delivered").is("invoice_id", null).order("job_date");
-  if (!c.wants_invoices) q = q.eq("invoice_requested", true);
-  const { data: jobs } = await q;
+  const cols = "id, job_date, description, price, invoice_requested, stops(seq, kind, address_text), job_extras(label, amount)";
+  let jobs: any[] | null;
+  if (opts.now) {
+    // "Send invoice now": every delivered job that still has money owing, invoiced before or not
+    const { data: open } = await s.from("job_money").select("job_id").eq("customer_id", customerId)
+      .eq("delivery_status", "delivered").gt("balance", 0.004).limit(1000);
+    const openIds = (open || []).map((x: any) => x.job_id);
+    if (!openIds.length) return { ok: false, message: `${c.name} doesn't owe anything right now` };
+    ({ data: jobs } = await s.from("jobs").select(cols).in("id", openIds).order("job_date"));
+  } else {
+    let q = s.from("jobs").select(cols).eq("customer_id", customerId).eq("delivery_status", "delivered").is("invoice_id", null).order("job_date");
+    if (!c.wants_invoices) q = q.eq("invoice_requested", true);
+    ({ data: jobs } = await q);
+  }
   if (!jobs?.length) return { ok: false, message: "Nothing to invoice" };
 
   const ids = jobs.map((j: any) => j.id);

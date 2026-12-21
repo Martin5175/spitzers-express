@@ -149,7 +149,9 @@ export function parseDeliverySheet(name: string, rows: unknown[][], fallbackYear
     const extraText = clean2.text;
     const invoiceRequested = /invoice/i.test(methodText + " " + extraText);
     const payText = clean1.text.replace(/please send (a |an )?invoice/i, "").trim();
-    const payment = parsePayment(payText);
+    const payment = parsePayment(payText) ?? (/\bcc\b/i.test(extraText) ? parsePayment(extraText.match(/\bcc\b[^|]*/i)![0]) : null);
+    // "CC" with no amount means the customer paid this job by credit card in full
+    if (payment && payment.amount == null && payment.method === "Card" && /\bcc\b/i.test(payment.raw) && rate != null) payment.amount = rate;
 
     if (!curDate) flags.push("No date found");
     if (rateRaw && rate == null) flags.push(`Rate "${cell(r, cols.rate)}" is not a number`);
