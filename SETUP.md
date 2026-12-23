@@ -137,7 +137,7 @@ Nothing to set up. When he taps **✓ Delivered**, he picks:
 
 - **Must be filled in:** Date, Pickup Address, Drop-off Address. Everything else is optional. No price = the price of the same trip last time.
 - **Job #** and **Status** are filled in by the app. Status shows what's wrong ("Fix: drop-off address is missing"), or Received, Picked up, Delivered.
-- Only a **delivered** job is crossed out.
+- Only a **delivered** job is crossed out. To cross out the pickup name and address at pickup, and the drop-off name and address at delivery, turn on **Cross out pickup and drop-off separately** on that customer's page.
 - **To change a job:** edit its row. It updates the job until pickup. After pickup the Status says to call.
 - **To cancel:** type `Cancel` in Status (before pickup). Deleting the row does not cancel the job.
 - Rows can be sorted, moved or copied. A copied row becomes a new job. Don't change the headings.

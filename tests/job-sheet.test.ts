@@ -103,3 +103,16 @@ test("invite message uses the make-a-copy link", () => {
   assert.equal(copyLink("https://example.com"), null);
   assert.ok(inviteMessage(link!, "robot@x.iam").includes(link!) && inviteMessage(link!, "robot@x.iam").includes("robot@x.iam"));
 });
+
+test("cross out by stop: pickup columns at pickup, drop-off columns at delivery", () => {
+  const stops = (p: string, d: string) => [{ kind: "pickup", status: p, completed_at: null }, { kind: "dropoff", status: d, completed_at: null }];
+  const rows = read([row("SE-AAAAAA")]);
+  const known = new Map([["SE-AAAAAA", packFields(rows[0].fields)]]);
+  const cross = (j: JobState, r = rows) => planWrites(matchRows(r, known), new Map([["SE-AAAAAA", j]]), TODAY, { byStop: true }).strikes.map((s) => [s.cols, s.on]);
+  assert.deepEqual(cross(job()), []);
+  assert.deepEqual(cross(job({ delivery_status: "picked_up", stops: stops("done", "pending") })), [[[1, 2], true]]);
+  assert.deepEqual(cross(job({ delivery_status: "delivered", stops: stops("done", "done") })), [[[1, 2, 3, 4], true]]);
+  assert.deepEqual(cross(job({ delivery_status: "delivered", stops: stops("pending", "done") })), [[[3, 4], true]]); // pickup never marked
+  // a whole row crossed out before goes back to only what was done
+  assert.deepEqual(cross(job({ delivery_status: "picked_up", stops: stops("done", "pending") }), read([row("SE-AAAAAA")], [0])), [[[0, 3, 4, 5, 6, 7], false]]);
+});

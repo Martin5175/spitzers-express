@@ -18,9 +18,10 @@ const HEADINGS: Record<string, Field | "id" | "status"> = {
 
 export type SheetRow = {
   sheetId: number; row: number; tab: string;
-  idCol: number; statusCol: number; contentCols: number[];
+  idCol: number; statusCol: number;
+  filled: number[]; struck: number[];                  // columns with something written in them / crossed out
+  parts: { pickup: number[]; dropoff: number[] };      // columns that belong to the pickup / the drop-off
   id: string; status: string; fields: SheetFields;
-  struck: "all" | "some" | "none";
 };
 
 const text = (c: any) => String(c?.formattedValue ?? "").replace(/\s+/g, " ").trim();
@@ -54,11 +55,12 @@ export function readJobRows(book: any): SheetRow[] | null {
       if (!id && !FIELDS.some((f) => f !== "date" && fields[f])) return;
       const contentCols = FIELDS.map((f) => cols![f]).filter((c): c is number => c != null).sort((a, b) => a - b);
       const filled = contentCols.filter((c) => text(cells[c]));
-      const on = filled.filter((c) => cells[c]?.effectiveFormat?.textFormat?.strikethrough || cells[c]?.userEnteredFormat?.textFormat?.strikethrough).length;
+      const struck = filled.filter((c) => cells[c]?.effectiveFormat?.textFormat?.strikethrough || cells[c]?.userEnteredFormat?.textFormat?.strikethrough);
+      const part = (...f: Field[]) => f.map((k) => cols![k]).filter((c): c is number => c != null);
       out.push({
         sheetId: tab.properties?.sheetId ?? 0, row, tab: tab.properties?.title || "",
-        idCol: cols.id!, statusCol: cols.status!, contentCols, id, status: text(cells[cols.status!]), fields,
-        struck: on === 0 ? "none" : on === filled.length ? "all" : "some",
+        idCol: cols.id!, statusCol: cols.status!, filled, struck,
+        parts: { pickup: part("pickupName", "pickupAddress"), dropoff: part("dropoffName", "dropoffAddress") }, id, status: text(cells[cols.status!]), fields,
       });
     });
   }
@@ -177,8 +179,17 @@ export function jobStatus(j: JobState, changed: boolean, problem: string | null)
 export type CellWrite = { sheetId: number; row: number; col: number; value: string };
 export type StrikeWrite = { sheetId: number; row: number; cols: number[]; on: boolean };
 
+/** Columns to cross out. byStop: the pickup's columns once it's picked up, the drop-off's once it's dropped off. */
+function crossOut(row: SheetRow, j: JobState | null, strike: boolean, byStop: boolean): number[] {
+  if (!byStop) return strike ? row.filled : [];
+  if (!j || j.delivery_status === "cancelled") return [];
+  const done = (kind: "pickup" | "dropoff") => { const s = j.stops.filter((x) => x.kind === kind); return s.length > 0 && s.every((x) => x.status === "done"); };
+  const cols = [...(done("pickup") ? row.parts.pickup : []), ...(done("dropoff") ? row.parts.dropoff : [])];
+  return row.filled.filter((c) => cols.includes(c));
+}
+
 /** The changes needed so the sheet shows exactly what the app knows. Nothing when it already does. */
-export function planWrites(matches: RowMatch[], jobs: Map<string, JobState>, today: string, opts: { onlyJobs?: boolean } = {}): { cells: CellWrite[]; strikes: StrikeWrite[] } {
+export function planWrites(matches: RowMatch[], jobs: Map<string, JobState>, today: string, opts: { onlyJobs?: boolean; byStop?: boolean } = {}): { cells: CellWrite[]; strikes: StrikeWrite[] } {
   const cells: CellWrite[] = [], strikes: StrikeWrite[] = [];
   for (const m of matches) {
     if (m.kind === "skip" || (opts.onlyJobs && m.kind !== "job")) continue;
@@ -196,7 +207,10 @@ export function planWrites(matches: RowMatch[], jobs: Map<string, JobState>, tod
       if (row.id && !m.id) cells.push({ sheetId: row.sheetId, row: row.row, col: row.idCol, value: "" }); // copied from another row
     }
     if (row.status !== want.status) cells.push({ sheetId: row.sheetId, row: row.row, col: row.statusCol, value: want.status });
-    if (want.strike ? row.struck !== "all" : row.struck !== "none") strikes.push({ sheetId: row.sheetId, row: row.row, cols: row.contentCols, on: want.strike });
+    const cross = crossOut(row, m.kind === "job" ? jobs.get(m.id)! : null, want.strike, !!opts.byStop);
+    const on = cross.filter((c) => !row.struck.includes(c)), off = row.struck.filter((c) => !cross.includes(c));
+    if (on.length) strikes.push({ sheetId: row.sheetId, row: row.row, cols: on, on: true });
+    if (off.length) strikes.push({ sheetId: row.sheetId, row: row.row, cols: off, on: false });
   }
   return { cells, strikes };
 }

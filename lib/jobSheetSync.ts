@@ -10,6 +10,7 @@ import { customerHistoryWith, saveDraftWith, type Draft, type DraftStop } from "
 import { detectArea } from "./areas";
 import { norm } from "./match";
 import { suggestPrice, patternKey } from "./suggest";
+import { crossByStopKey } from "./sheetInvite";
 import { todayNY } from "./extract";
 import type { Address, Contact } from "./types";
 
@@ -64,14 +65,20 @@ async function loadKnown(s: SupabaseClient, sourceId: string): Promise<{ jobs: M
 const match = (rows: SheetRow[], known: Map<string, Known>) => matchRows(rows, new Map([...known].map(([id, k]) => [id, k.fields])));
 const states = (known: Map<string, Known>) => new Map([...known].map(([id, k]) => [id, k.job]));
 
+async function crossesByStop(s: SupabaseClient, customerId: string): Promise<boolean> {
+  const { data, error } = await s.from("app_settings").select("value").eq("key", crossByStopKey(customerId)).maybeSingle();
+  if (error) throw new Error(error.message);
+  return data?.value === "on";
+}
+
 /**
  * Makes the Status column and the cross-outs match the app. Reads the sheet again after writing: if the office
  * added or sorted rows at that very moment, whatever landed on the wrong row is put right.
  */
-async function writeBack(bookId: string, known: Map<string, Known>, onlyJobs: boolean, first?: SheetRow[]): Promise<SheetRow[]> {
+async function writeBack(bookId: string, known: Map<string, Known>, onlyJobs: boolean, byStop: boolean, first?: SheetRow[]): Promise<SheetRow[]> {
   let rows = first || (await readRows(bookId));
   for (let round = 0; round < 3; round++) {
-    const w = planWrites(match(rows, known), states(known), todayNY(), { onlyJobs });
+    const w = planWrites(match(rows, known), states(known), todayNY(), { onlyJobs, byStop });
     if (!w.cells.length && !w.strikes.length) break;
     await batchSheet(bookId, writeRequests(w.cells, w.strikes));
     rows = await readRows(bookId);
@@ -81,8 +88,9 @@ async function writeBack(bookId: string, known: Map<string, Known>, onlyJobs: bo
 
 /** After a stop is done or undone: updates this sheet's Status column now. */
 export async function pushJobSheet(s: SupabaseClient, sourceId: string, bookId: string, jobId: string): Promise<{ found: boolean; state: JobState | null }> {
-  const { jobs } = await loadKnown(s, sourceId);
-  const rows = await writeBack(bookId, jobs, true);
+  const [{ jobs }, { data: src, error }] = await Promise.all([loadKnown(s, sourceId), s.from("doc_sources").select("customer_id").eq("id", sourceId).single()]);
+  if (error) throw new Error(error.message);
+  const rows = await writeBack(bookId, jobs, true, await crossesByStop(s, src.customer_id));
   const mine = [...jobs].find(([, k]) => k.job_id === jobId);
   return { found: !!mine && rows.some((r) => r.id === mine[0]), state: mine ? mine[1].job : null };
 }
@@ -241,7 +249,7 @@ async function runCheck(s: SupabaseClient, src: any, customer: string, force: bo
   }
 
   if (ready.length || changed) { ({ jobs: known } = await loadKnown(s, src.id)); rows = await readRows(bookId); }
-  await writeBack(bookId, known, false, rows);
+  await writeBack(bookId, known, false, await crossesByStop(s, src.customer_id), rows);
   if (failure) throw failure;
   return { seen, result: { added, changed, waiting, problems } as JobSheetResult };
 }

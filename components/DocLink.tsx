@@ -1,7 +1,7 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "./Shell";
-import { copyLink, inviteMessage } from "@/lib/sheetInvite";
+import { copyLink, crossByStopKey, inviteMessage } from "@/lib/sheetInvite";
 import { sb } from "@/lib/supabase-browser";
 import { sourceKind, sourceUrl } from "@/lib/docLines";
 
@@ -23,6 +23,7 @@ export default function DocLink({ customerId, customerName, onJobs }: { customer
   const [template, setTemplate] = useState("");       // saved link of the master template
   const [newTemplate, setNewTemplate] = useState("");
   const [editTemplate, setEditTemplate] = useState(false);
+  const [byStop, setByStop] = useState(false);
   const [problems, setProblems] = useState<string[]>([]);
 
   const load = useCallback(async () => {
@@ -33,6 +34,17 @@ export default function DocLink({ customerId, customerName, onJobs }: { customer
   useEffect(() => {
     if (open) sb().from("app_settings").select("value").eq("key", "jobs_template_url").maybeSingle().then(({ data }) => setTemplate(data?.value || ""));
   }, [open]);
+
+  useEffect(() => {
+    sb().from("app_settings").select("value").eq("key", crossByStopKey(customerId)).maybeSingle().then(({ data }) => setByStop(data?.value === "on"));
+  }, [customerId]);
+  async function toggleByStop() {
+    const on = !byStop;
+    const { error } = await sb().from("app_settings").upsert({ key: crossByStopKey(customerId), value: on ? "on" : "off", updated_at: new Date().toISOString() });
+    if (error) { toast("Couldn't save"); return; }
+    setByStop(on);
+    check(); // show it in the sheet right away
+  }
 
   async function saveTemplate() {
     const copy = copyLink(newTemplate);
@@ -109,6 +121,12 @@ export default function DocLink({ customerId, customerName, onJobs }: { customer
               ? <>Each row in the <b>Jobs</b> tab is one job for {customerName}. The app fills in the Job # and Status there: received, picked up, delivered, or what to fix.</>
               : <>New {src.doc_id.startsWith("sheet:") ? "rows in this sheet" : "lines in this doc"} become jobs for {customerName} by themselves. When a job is delivered, it&apos;s crossed out there so the office knows.</>}
           </p>
+          {src.jobs_tab && (
+            <label className="row" style={{ cursor: "pointer", marginTop: 10 }}>
+              <input type="checkbox" checked={byStop} disabled={busy} onChange={toggleByStop} style={{ width: 26, height: 26, flexShrink: 0 }} />
+              <span className="grow">Cross out pickup and drop-off separately<span className="muted small" style={{ display: "block" }}>{byStop ? "Pickup is crossed out when picked up, drop-off when delivered." : "Now: the whole row is crossed out when delivered."}</span></span>
+            </label>
+          )}
           {problems.length > 0 && <div className="note warn small" style={{ marginTop: 8 }}><b>Not made into jobs yet:</b>{problems.map((p) => <div key={p}>{p}</div>)}</div>}
           {src.doc_id.startsWith("sheet:") && !src.jobs_tab && (
             <div className="note warn small" style={{ marginTop: 8 }}>

@@ -1,5 +1,8 @@
 // The message that gets a new customer started with their own Jobs sheet.
 
+/** app_settings key: "on" = this customer's sheet gets the pickup and the drop-off crossed out separately. */
+export const crossByStopKey = (customerId: string) => `cross_by_stop:${customerId}`;
+
 /** Turns the template's link into one that opens Google's "Make a copy" page. null = not a Google Sheets link. */
 export function copyLink(url: string): string | null {
   const m = url.trim().match(/^https:\/\/docs\.google\.com\/spreadsheets\/(?:u\/\d+\/)?d\/([a-zA-Z0-9_-]{20,})/);
