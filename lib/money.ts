@@ -39,7 +39,7 @@ export function reallocate(amount: number, keepFirst: string[], open: OpenJob[])
   return { allocations: [...allocations, ...rest.allocations], leftover: rest.leftover };
 }
 
-/** Plain counting numbers: 1, 2, 3… Carries on from older invoices, which looked like INV-2026-0012 (next: 13). */
+/** Plain counting numbers with at least 4 digits: 0001, 0002… Carries on from older invoices, which looked like INV-2026-0012 (next: 0013). */
 export function nextInvoiceNumber(recent: string[]): string {
-  return String(Math.max(0, ...recent.map((n) => Number(/\d+$/.exec(n)?.[0] || 0))) + 1);
+  return String(Math.max(0, ...recent.map((n) => Number(/\d+$/.exec(n)?.[0] || 0))) + 1).padStart(4, "0");
 }
