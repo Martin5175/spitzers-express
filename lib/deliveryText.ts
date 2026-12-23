@@ -1,6 +1,7 @@
 // Sends the "delivered" text (with or without photos) to whoever the customer chose. Server only.
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { toE164 } from "./phone";
+import { crossByStopKey } from "./sheetInvite";
 import { DEFAULT_PHOTO_MESSAGE, fillMessage, withoutPhoto } from "./photoMessage";
 
 export type TextResult = { ok: boolean; message: string };
@@ -44,6 +45,15 @@ export async function sendDeliveryText(s: SupabaseClient, input: { photoIds?: st
 
   const { data: job } = await s.from("jobs").select("*, stops(*)").eq("id", jobId).single();
   const { data: customer } = job?.customer_id ? await s.from("contacts").select("*").eq("id", job.customer_id).single() : { data: null };
+  // Separate cross-outs on = this customer's own system messages people from the sheet. A text from here would be a second one.
+  if (job?.customer_id && job.source === "gdoc") {
+    const { data: own, error } = await s.from("app_settings").select("value").eq("key", crossByStopKey(job.customer_id)).maybeSingle();
+    if (error) return { ok: false, message: `${saved}. Not texted: couldn't check this customer's settings. Try again.` };
+    if (own?.value === "on") {
+      await mark({ text_status: "skipped", text_error: "their own system sends the messages" });
+      return { ok: true, message: `${saved} (their own system sends the message)` };
+    }
+  }
   const mode = customer?.photo_text_to || "customer";
   if (mode === "none") {
     await mark({ text_status: "skipped", text_error: "customer set to no texts" });

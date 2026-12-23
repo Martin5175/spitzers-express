@@ -31,7 +31,7 @@ export async function POST(req: Request) {
   if (setup) {
     try {
       const r = await upgradeSheet(auth.supabase, setup);
-      return NextResponse.json({ ok: true, message: r.created ? "Jobs tab added ✓ Only that tab is read from now on." : "The Jobs tab is already there ✓" });
+      return NextResponse.json({ ok: true, message: r.created ? "Jobs tab added ✓ Only that tab is read from now on." : r.updated ? "Phone columns added ✓" : "The Jobs tab already has every column ✓" });
     } catch (e: any) {
       return NextResponse.json({ ok: false, message: e.message || "Couldn't add the Jobs tab." });
     }

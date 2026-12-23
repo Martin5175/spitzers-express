@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import Shell, { toast } from "@/components/Shell";
 import DeliverButton from "@/components/DeliverButton";
+import SourceTag from "@/components/SourceTag";
 import { sb } from "@/lib/supabase-browser";
 import { arrivingSoon, confirmSheetMark, loadBoxes, loadContacts, loadJobs, setStopDone, type BoxInfo } from "@/lib/data";
 import { missingNumbers, numberRanges } from "@/lib/shipments-core";
@@ -12,6 +13,7 @@ import { AREAS } from "@/lib/areas";
 import { mapsLinks } from "@/lib/maps";
 import { addDays, niceDate, todayISO } from "@/lib/dates";
 import { money } from "@/lib/money";
+import { phoneInNote } from "@/lib/phone";
 
 type Row = Stop & { job: JobFull };
 
@@ -313,7 +315,7 @@ function Today() {
             </div>
             {g.stops.map((r, i) => {
               const who = name(r.contact_id) || name(r.job.customer_id);
-              const tel = phone(r.contact_id) || phone(r.job.customer_id);
+              const tel = phoneInNote(r.instructions) || phone(r.contact_id) || phone(r.job.customer_id);
               const pickupPending = r.kind === "dropoff" && r.job.stops.some((s) => s.kind === "pickup" && s.status === "pending");
               return (
                 <div key={r.id} className="card" style={{ marginTop: 8 }}>
@@ -321,6 +323,7 @@ function Today() {
                     <div className="stop-main">
                       <div className="row wrap" style={{ gap: 6 }}>
                         <span className={"tag " + (r.kind === "pickup" ? "pick" : "drop")}>{r.kind === "pickup" ? "Pick up" : "Drop off"}</span>
+                        <SourceTag job={r.job} />
                         {pickupPending && <span className="tag grey">not picked up yet</span>}
                         {r.deliver_on && r.job.job_date !== date && <span className="tag grey">from {niceDate(r.job.job_date)}</span>}
                       </div>
@@ -371,7 +374,7 @@ function Today() {
           {showDone && done.map((r) => (
             <div key={r.id} className="card done row" style={{ marginTop: 8 }}>
               <Link href={`/job/${r.job_id}`} className="grow">
-                <span className="tag ok">{r.kind === "pickup" ? "Picked up" : "Delivered"}</span>
+                <span className="tag ok">{r.kind === "pickup" ? "Picked up" : "Delivered"}</span> <SourceTag job={r.job} />
                 <div style={{ fontWeight: 700, marginTop: 4 }}>{name(r.contact_id) || name(r.job.customer_id)}</div>
                 <div className="small">{r.address_text}</div>
               </Link>

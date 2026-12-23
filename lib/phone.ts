@@ -7,3 +7,8 @@ export function toE164(p?: string | null): string | null {
   if (p.trim().startsWith("+") && d.length >= 10) return "+" + d;
   return null;
 }
+
+/** The phone number written on a stop from a customer's sheet ("Name: X · Phone: 845-555-1234 · …"). */
+export function phoneInNote(note: string | null | undefined): string | null {
+  return note?.match(/(?:^| · )Phone: ([^·]*\d)/)?.[1].trim() || null;
+}

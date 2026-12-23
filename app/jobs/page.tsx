@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import SourceTag from "@/components/SourceTag";
 import Shell from "@/components/Shell";
 import { loadAddresses, loadCustomerStats } from "@/lib/data";
 import { sb } from "@/lib/supabase-browser";
@@ -173,6 +174,7 @@ export default function AllJobs() {
                     <span className={"tag " + (ds === "delivered" ? "ok" : ds === "cancelled" ? "grey" : ds === "picked_up" ? "pick" : "warn")}>
                       {ds === "delivered" ? "Delivered" : ds === "cancelled" ? "Cancelled" : ds === "picked_up" ? "Picked up" : "To do"}
                     </span>
+                    <SourceTag job={j} />
                     {ds !== "cancelled" && ps && <span className={"tag " + (ps === "paid" ? "ok" : ps === "partial" ? "warn" : "bad")}>{ps === "paid" ? "Paid" : ps === "partial" ? "Part paid" : "Unpaid"}</span>}
                     {j.invoice_requested && !j.invoice_id && <span className="tag grey">Invoice</span>}
                   </div>
