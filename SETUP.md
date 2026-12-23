@@ -142,6 +142,12 @@ Nothing to set up. When he taps **✓ Delivered**, he picks:
 - **To cancel:** type `Cancel` in Status (before pickup). Deleting the row does not cancel the job.
 - Rows can be sorted, moved or copied. A copied row becomes a new job. Don't change the headings.
 
+**Adding the next customer (template)**
+
+Once, on a computer: get [jobs-template.xlsx](public/jobs-template.xlsx) (also on the customer page), open it in Google Drive, choose **File → Save as Google Sheets**, then **Share → Anyone with the link → Viewer**. In the app, paste its link under **New customer? Send them the template**.
+
+For each new customer: open the customer → **📄 sends jobs in a Google Doc or Sheet…** → **📤 Send the setup message**. They make their own copy, share it with the app's email, and send back the link. Paste it and tap **Link**. Every customer needs their own copy: never link the template itself.
+
 **Setup (once)**
 
 1. Go to **console.cloud.google.com**. Create a project (or use the one from address suggestions).

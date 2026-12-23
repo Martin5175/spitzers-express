@@ -1,6 +1,8 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "./Shell";
+import { copyLink, inviteMessage } from "@/lib/sheetInvite";
+import { sb } from "@/lib/supabase-browser";
 import { sourceKind, sourceUrl } from "@/lib/docLines";
 
 type Source = { id: string; doc_id: string; title: string | null; last_checked_at: string | null; last_error: string | null; jobs_tab?: boolean };
@@ -18,6 +20,9 @@ export default function DocLink({ customerId, customerName, onJobs }: { customer
   const [mode, setMode] = useState<"new" | "open">("new");
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState(false);
+  const [template, setTemplate] = useState("");       // saved link of the master template
+  const [newTemplate, setNewTemplate] = useState("");
+  const [editTemplate, setEditTemplate] = useState(false);
   const [problems, setProblems] = useState<string[]>([]);
 
   const load = useCallback(async () => {
@@ -25,12 +30,38 @@ export default function DocLink({ customerId, customerName, onJobs }: { customer
   }, [customerId]);
   useEffect(() => { load(); }, [load]);
 
+  useEffect(() => {
+    if (open) sb().from("app_settings").select("value").eq("key", "jobs_template_url").maybeSingle().then(({ data }) => setTemplate(data?.value || ""));
+  }, [open]);
+
+  async function saveTemplate() {
+    const copy = copyLink(newTemplate);
+    if (!copy) { toast("That isn't a Google Sheets link"); return; }
+    const { error } = await sb().from("app_settings").upsert({ key: "jobs_template_url", value: copy, updated_at: new Date().toISOString() });
+    if (error) { toast("Couldn't save"); return; }
+    setTemplate(copy); setNewTemplate(""); setEditTemplate(false);
+    toast("Template saved ✓");
+  }
+  async function sendInvite() {
+    const text = inviteMessage(template, info!.robot!);
+    if (navigator.share) {
+      try { await navigator.share({ text }); return; } catch (e: any) { if (e?.name === "AbortError") return; }
+    }
+    try { await navigator.clipboard.writeText(text); toast("Message copied ✓ Paste it to the customer"); } catch { toast("Couldn't copy the message"); }
+  }
+  /** A Jobs sheet marks its own rows, so rows the customer already wrote can be read too. */
+  function typeUrl(v: string) {
+    if (/spreadsheets/.test(v) && !/spreadsheets/.test(url)) setMode("open");
+    setUrl(v);
+  }
+
   async function link() {
+    if (template && copyLink(url) === template) { toast("That's the template itself. Paste the link of the customer's own copy."); return; }
     setBusy(true);
     const r = await (await fetch("/api/gdoc", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ customerId, url, mode }) })).json();
     toast(r.message);
     setBusy(false);
-    if (r.ok) { setUrl(""); setOpen(false); await load(); if (mode === "open" && !/spreadsheets/.test(url)) check(); }
+    if (r.ok) { setUrl(""); setOpen(false); await load(); if (mode === "open") check(); }
   }
   async function setup(src: Source) {
     if (!confirm("Add a tab called “Jobs” to this sheet? From then on only that tab is read. The other tabs stay as they are. Rows there that aren't on the route yet have to be written in the Jobs tab.")) return;
@@ -98,13 +129,30 @@ export default function DocLink({ customerId, customerName, onJobs }: { customer
           ) : (
             <>
               {!info.aiReady && <div className="note warn small" style={{ marginBottom: 8 }}>Reading jobs needs the OpenAI key (same as voice memos).</div>}
+              <div className="note info small" style={{ marginBottom: 14 }}>
+                <b>New customer? Send them the template</b>
+                {template && !editTemplate ? (
+                  <>
+                    <div>They make their own copy, share it, and send you back the link. Then paste it below.</div>
+                    <button className="btn primary block" style={{ marginTop: 8 }} onClick={sendInvite}>📤 Send the setup message</button>
+                    <button className="link" onClick={() => setEditTemplate(true)}>Change the template</button>
+                  </>
+                ) : (
+                  <>
+                    <div>Do this once, on a computer: <a className="link" href="/jobs-template.xlsx" download>download the template</a>, open it in Google Drive, choose <b>File → Save as Google Sheets</b>, then <b>Share → Anyone with the link → Viewer</b>. Paste its link here:</div>
+                    <input className="input" style={{ marginTop: 8 }} placeholder="Template link" value={newTemplate} onChange={(e) => setNewTemplate(e.target.value)} />
+                    <button className="btn block" style={{ marginTop: 8 }} disabled={!newTemplate.trim()} onClick={saveTemplate}>Save template</button>
+                    {editTemplate && <button className="link" onClick={() => setEditTemplate(false)}>Cancel</button>}
+                  </>
+                )}
+              </div>
               <div className="small"><b>1.</b> Open the doc or sheet, tap <b>Share</b>, and add this email as an <b>Editor</b>:</div>
               <div className="row" style={{ marginTop: 6 }}>
                 <code className="grow small" style={{ wordBreak: "break-all" }}>{info.robot}</code>
                 <button className="btn sm" onClick={() => { navigator.clipboard?.writeText(info.robot!); toast("Copied"); }}>Copy</button>
               </div>
               <div className="small" style={{ marginTop: 12 }}><b>2.</b> Paste its link:</div>
-              <input className="input" style={{ marginTop: 6 }} placeholder="https://docs.google.com/spreadsheets/d/…  or  /document/d/…" value={url} onChange={(e) => setUrl(e.target.value)} />
+              <input className="input" style={{ marginTop: 6 }} placeholder="https://docs.google.com/spreadsheets/d/…  or  /document/d/…" value={url} onChange={(e) => typeUrl(e.target.value)} />
               <div className="muted small" style={{ marginTop: 6 }}>In a Google Sheet, the app adds a <b>Jobs</b> tab with the right columns for you.</div>
               <div className="chips" style={{ marginTop: 10 }}>
                 <button className={"chip" + (mode === "new" ? " on" : "")} onClick={() => setMode("new")}>Only new lines/rows from now</button>
