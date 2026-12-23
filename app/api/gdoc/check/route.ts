@@ -11,5 +11,5 @@ export async function POST(req: Request) {
   if (!auth) return NextResponse.json({ error: "Not signed in" }, { status: 401 });
   const body = await req.json().catch(() => ({}));
   const results = await checkDocs(auth.supabase, { force: !!body.force, customerId: body.customerId });
-  return NextResponse.json({ added: results.reduce((n, r) => n + r.added, 0), results });
+  return NextResponse.json({ added: results.reduce((n, r) => n + r.added, 0), changed: results.reduce((n, r) => n + (r.changed || 0), 0), results });
 }

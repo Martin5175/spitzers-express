@@ -38,6 +38,8 @@ export async function buildDraft(
 ): Promise<Draft> {
   const flags: string[] = [...(x.unclear || [])];
   const suggested: string[] = [];
+  // From a customer's doc nobody checks the job first, so only a certain name match may fill anything in
+  const strict = opts.source === "gdoc";
   let cust: { id: string | null; sure: boolean };
   if (opts.customerId) cust = { id: opts.customerId, sure: true };
   else {
@@ -48,10 +50,11 @@ export async function buildDraft(
 
   let stops: DraftStop[] = (x.stops || []).map((s) => {
     const m = matchName(s.name, contacts, flags, s.kind === "pickup" ? "Pickup" : "Drop-off");
+    if (strict && !m.sure && m.id) { m.id = null; flags.push(`“${s.name}” was not linked to a saved name.`); }
     const st: DraftStop = {
       kind: s.kind === "pickup" ? "pickup" : "dropoff",
       contact_id: m.id, address_id: null, address_text: s.address || "", area: detectArea(s.address),
-      instructions: s.instructions || "", suggested: m.id && !m.sure ? ["contact"] : [],
+      instructions: [strict && s.name && !m.id ? `Name: ${s.name}` : "", s.instructions || ""].filter(Boolean).join(" · "), suggested: m.id && !m.sure ? ["contact"] : [],
     };
     if (!st.address_text && m.id) {
       const known = addrs.find((a) => a.contact_id === m.id);
@@ -82,6 +85,9 @@ export async function buildDraft(
       if (usual) {
         stops.unshift({ kind: "pickup", contact_id: usual.contact_id, address_id: usual.address_id, address_text: usual.address_text || "", area: usual.area || detectArea(usual.address_text), instructions: "", suggested: ["contact", "address"] });
         flags.push("No pickup was given — used this customer's usual pickup.");
+      } else if (strict) {
+        // the customer's saved addresses include past drop-offs, so none of them can be assumed
+        stops.unshift({ ...emptyStop("pickup"), contact_id: cust.id });
       } else if (saved) {
         stops.unshift({ kind: "pickup", contact_id: cust.id, address_id: saved.id, address_text: saved.line, area: saved.area || detectArea(saved.line), instructions: "", suggested: ["address"] });
         flags.push("No pickup was given — used the customer's saved address.");

@@ -87,7 +87,7 @@ BUSINESS_PHONE                  845-781-6392
 4. Click **Deploy**. After a minute or two you get a link like `spitzers-express.vercel.app`. That link is the app.
 5. Optional: under **Settings → Domains** you can use your own address, like `app.spitzersexpress.com`.
 
-Weekly invoices go out automatically every **Friday at 9 AM** to customers set to "weekly invoice", and to any job marked "wants an invoice".
+Weekly invoices go out automatically every **Friday at 9 AM**, for deliveries of the last 7 days, to customers set to "weekly invoice", and to any job marked "wants an invoice".
 
 ## 7. Put it on the driver's phone
 
@@ -126,8 +126,23 @@ Nothing to set up. When he taps **✓ Delivered**, he picks:
 - **💬 Send text without photo**: the same message goes out, minus "Photo attached".
 - **Delivered, don't send a text**.
 
-### Google Doc / Google Sheet jobs (one customer writes jobs in a shared doc or sheet)
-The app checks the doc or sheet for new lines (in a sheet, each row is one line) and makes them into jobs for that customer. When a job is delivered, its line or row is crossed out so the office can text their own customer. Everything below works the same for a Sheet: share the sheet instead of a doc and paste its link.
+### Google Sheet / Google Doc jobs (a customer writes jobs in a shared sheet or doc)
+**Use a Google Sheet.** The app adds a **Jobs** tab with fixed columns, so it reads each row exactly as written and never guesses. A Google Doc still works, but AI has to work out what each line means.
+
+**The Jobs tab: one row = one job**
+
+| Date | Pickup Name | Pickup Address | Drop-off Name | Drop-off Address | Items | Price | Notes | Job # | Status |
+|---|---|---|---|---|---|---|---|---|---|
+| 12/24 | Horowitz | 12 Quickway Unit 303, Monroe | Tversky | 1234 47th St, Brooklyn | 2 boxes | 35 | Ring bell | *app* | *app* |
+
+- **Must be filled in:** Date, Pickup Address, Drop-off Address. Everything else is optional. No price = the price of the same trip last time.
+- **Job #** and **Status** are filled in by the app. Status shows what's wrong ("Fix: drop-off address is missing"), or Received, Picked up, Delivered.
+- Only a **delivered** job is crossed out.
+- **To change a job:** edit its row. It updates the job until pickup. After pickup the Status says to call.
+- **To cancel:** type `Cancel` in Status (before pickup). Deleting the row does not cancel the job.
+- Rows can be sorted, moved or copied. A copied row becomes a new job. Don't change the headings.
+
+**Setup (once)**
 
 1. Go to **console.cloud.google.com**. Create a project (or use the one from address suggestions).
 2. Open **APIs & Services → Library**, and **Enable** both **Google Docs API** and **Google Sheets API**.
@@ -135,9 +150,9 @@ The app checks the doc or sheet for new lines (in a sheet, each row is one line)
 4. Click the new account → **Keys → Add key → Create new key → JSON**. A file downloads.
 5. In Vercel, add `GOOGLE_SERVICE_ACCOUNT_JSON` and paste the **whole contents** of that file. Redeploy.
 6. In the app, open the customer → **📄 sends jobs in a Google Doc…**. It shows the email to invite. It looks like `spitzers-docs@your-project-id.iam.gserviceaccount.com` (also in the JSON file, as `client_email`). Ask the office to **Share** the doc with that email as an **Editor** (Editor is needed to cross lines out).
-7. Paste the doc link and tap **Link doc**. Choose **Only new lines from now** so old lines aren't turned into jobs.
+7. Paste the link and tap **Link**. In a Google Sheet, the Jobs tab appears by itself. **Already linked a sheet before?** Open the customer and tap **Set up the Jobs tab**.
 
-How it works:
+How it works (the points about lines and guessing are for a Google Doc, or a sheet without the Jobs tab):
 - The app checks the doc when he opens **Today**, and every 2 minutes while it's open. **🔄 Check the doc now** on the customer page checks right away.
 - It waits until the office has stopped typing for a minute, so a half-written job isn't picked up.
 - If the doc only says where to deliver, the job picks up from that customer's usual pickup address.
@@ -234,7 +249,7 @@ To take someone's access away, remove their email (or the whole customer) in Set
 - **➕ New Job:** pick the customer, tap one of their **usual trips**, check the price, and tap **Add**.
 - **🎤 Voice:** tap the mic and say the jobs, or tap **📋 Paste a WhatsApp message**. Check each one and tap **Looks good**. Yellow boxes are guesses from past trips that he didn't say in the memo.
 - **👥 Customers:** phone numbers, usual trips, saved prices, what they owe, and who gets the photo text.
-- **💵 Money:** today's totals, who owes money, record a payment (one payment can cover many jobs), and send invoices.
+- **💵 Money:** today's totals, who owes money, record a payment (one payment can cover many jobs), and send invoices (last 7 days, open balance only, or dates and jobs you choose).
 - **📦 Gemsli boxes:** at Gemsli, open the pickup (on **Today** or in the job) and tap **📷 Scan boxes in**. The camera stays open: tap the orange button for each label, one after the other, without waiting. Each photo is read while he takes the next. The top shows **14 of 20** and which numbers are missing. When all boxes are scanned, the pickup is marked done by itself. A box for another day or another address gets a warning and a buzz. If a photo won't read, tap the box number in the grid or type it. At each drop-off, tap **📷 Scan boxes**, then **✓ Delivered** as usual. Opening an area's route in Google Maps tells Gemsli those deliveries are arriving soon.
 
 ## Optional: better address suggestions (Google)

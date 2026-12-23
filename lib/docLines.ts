@@ -81,6 +81,18 @@ export function locateLine(paras: KeyedPara[], line: { line_key: string; text: s
   return paras.find((p) => normLine(p.text) === n) || null;
 }
 
+/**
+ * The line to cross out (on) or un-cross (off). When the same text is written more than once and it isn't
+ * certain which copy is this job's, returns null: better to cross out nothing than somebody else's line.
+ */
+export function locateToMark(paras: KeyedPara[], line: { line_key: string; text: string }, on: boolean): KeyedPara | null {
+  const n = normLine(line.text);
+  const same = paras.filter((p) => normLine(p.text) === n);
+  if (same.length <= 1) return same[0] || null;
+  const left = same.filter((p) => p.struck !== on);
+  return left.length === 1 ? left[0] : null;
+}
+
 export function isSheet(id: string) {
   return id.startsWith("sheet:");
 }

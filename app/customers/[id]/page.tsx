@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import Shell, { Sheet, toast } from "@/components/Shell";
 import PaymentSheet from "@/components/PaymentSheet";
+import InvoiceSheet from "@/components/InvoiceSheet";
 import ContactPicker from "@/components/ContactPicker";
 import DocLink from "@/components/DocLink";
 import { sb } from "@/lib/supabase-browser";
@@ -30,7 +31,7 @@ export default function CustomerPage() {
   const [payOpen, setPayOpen] = useState(false);
   const [mergeOpen, setMergeOpen] = useState(false);
   const [mergeId, setMergeId] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [invoiceOpen, setInvoiceOpen] = useState(false);
 
   const load = useCallback(async () => {
     const [cs, js, h, ad, st] = await Promise.all([
@@ -74,15 +75,6 @@ export default function CustomerPage() {
     load();
   }
 
-  async function sendInvoice() {
-    setBusy(true);
-    const r = await fetch("/api/invoice", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ customerId: id }) });
-    const j = await r.json();
-    toast(j.message || (j.ok ? "Invoice sent" : "Invoice failed"));
-    setBusy(false);
-    load();
-  }
-
   async function removePrice(key: string) {
     await sb().from("preferred_prices").delete().eq("customer_id", id).eq("pattern_key", key);
     load();
@@ -118,7 +110,6 @@ export default function CustomerPage() {
     load();
   }
 
-  const uninvoiced = jobs.filter((j) => j.invoice_requested && !j.invoice_id && j.delivery_status === "delivered");
 
   return (
     <Shell title={c.name} back>
@@ -162,14 +153,13 @@ export default function CustomerPage() {
       <div className="card">
         <label className="row" style={{ cursor: "pointer" }}>
           <input type="checkbox" checked={c.wants_invoices} onChange={() => save({ wants_invoices: !c.wants_invoices })} style={{ width: 26, height: 26 }} />
-          <span className="grow">Send this customer a weekly invoice (Fridays)</span>
+          <span className="grow">Send this customer a weekly invoice (Fridays, last 7 days)</span>
         </label>
         <label className="f"><span>Invoice email</span>
           <input className="input" type="email" value={form.invoice_email || ""} placeholder={c.email || "name@example.com"} onChange={(e) => setForm({ ...form, invoice_email: e.target.value })} />
         </label>
-        {uninvoiced.length > 0 && (
-          <button className="btn block" style={{ marginTop: 10 }} disabled={busy} onClick={sendInvoice}>📧 Send invoice now ({uninvoiced.length} job{uninvoiced.length > 1 ? "s" : ""})</button>
-        )}
+        <button className="btn block" style={{ marginTop: 10 }} disabled={!(c.invoice_email || c.email)} onClick={() => setInvoiceOpen(true)}>📧 Send an invoice…</button>
+        {!(c.invoice_email || c.email) && <div className="muted small" style={{ marginTop: 6 }}>Add an email first.</div>}
       </div>
 
       <div className="h2">Details</div>
@@ -239,6 +229,7 @@ export default function CustomerPage() {
         await sb().from("contacts").delete().eq("id", id); router.replace("/customers");
       }}>Delete customer</button>
 
+      <InvoiceSheet open={invoiceOpen} onClose={() => setInvoiceOpen(false)} onSent={load} customerId={id} customerName={c.name} email={c.invoice_email || c.email} />
       <PaymentSheet open={payOpen} onClose={() => setPayOpen(false)} onSaved={load} customerId={id} customerName={c.name} />
 
       <Sheet open={mergeOpen} onClose={() => setMergeOpen(false)}>

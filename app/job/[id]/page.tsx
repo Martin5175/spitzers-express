@@ -112,6 +112,13 @@ export default function JobPage() {
     await savePreferredPrice(job!.customer_id, key, job!.price);
     toast(`${money(job!.price)} saved as the usual price for this trip`);
   }
+  async function markStop(stopId: string, done: boolean) {
+    try {
+      const doc = await setStopDone(stopId, id, done);
+      if (done) toast("Picked up ✓"); else if (doc) toast(doc);
+    } catch { toast("Not saved. Try again."); }
+    load();
+  }
   async function resendText(stopId: string) {
     const r = await textDelivered(stopId);
     toast(r.ok ? "✓ " + r.message : "⚠️ " + r.message);
@@ -208,15 +215,15 @@ export default function JobPage() {
                 ) : boxes.length ? (
                   <div className="btn-row">
                     <Link href={`/scan?job=${job.id}&mode=in`} className="btn primary block">📷 Scan boxes in</Link>
-                    <button className="btn block" onClick={async () => { await setStopDone(s.id, job.id, true); toast("Picked up ✓"); load(); }}>✓ Picked up</button>
+                    <button className="btn block" onClick={() => markStop(s.id, true)}>✓ Picked up</button>
                   </div>
                 ) : (
-                  <button className="btn primary block" onClick={async () => { await setStopDone(s.id, job.id, true); toast("Picked up ✓"); load(); }}>✓ Picked up</button>
+                  <button className="btn primary block" onClick={() => markStop(s.id, true)}>✓ Picked up</button>
                 )
               ) : (
                 <div className="row">
                   {s.kind === "dropoff" && <PhotoButton jobId={job.id} stopId={s.id} markDone={false} onDone={load} className="btn sm" label="📷 Add photo" />}
-                  <button className="btn sm ghost" onClick={async () => { const doc = await setStopDone(s.id, job.id, false); if (doc) toast(doc); load(); }}>Undo</button>
+                  <button className="btn sm ghost" onClick={() => markStop(s.id, false)}>Undo</button>
                 </div>
               )}
             </div>

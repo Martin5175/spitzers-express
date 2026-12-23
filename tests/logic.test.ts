@@ -278,3 +278,13 @@ test("sheet 'CC' with no amount counts as paid in full", () => {
   assert.equal(r[1].payment?.amount, 30);
   assert.ok(!r[0].flags.some((f) => f.includes("no amount")));
 });
+
+import { locateToMark } from "../lib/docLines.ts";
+
+test("a line written twice is never crossed out by guessing", () => {
+  const p = (text: string, start: number, struck = false) => ({ text, start, end: start + 1, struck });
+  const line = { line_key: "4014 18th ave#1", text: "4014 18th Ave" };
+  assert.equal(locateToMark(keyLines([p("4014 18th Ave", 0), p("4014 18th Ave", 1)]), line, true), null);
+  assert.equal(locateToMark(keyLines([p("4014 18th Ave", 0, true), p("4014 18th Ave", 1)]), line, true)!.start, 1);
+  assert.equal(locateToMark(keyLines([p("4014 18th Ave", 3)]), line, true)!.start, 3);
+});

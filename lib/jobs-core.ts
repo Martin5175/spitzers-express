@@ -115,8 +115,11 @@ export async function saveDraftWith(s: SupabaseClient, d: Draft): Promise<string
       job_id: jobId, seq: i, kind: st.kind, contact_id: st.contact_id, address_id: st.address_id,
       address_text: st.address_text.trim() || null, area: st.area, instructions: st.instructions.trim() || null,
     };
-    if (st.id) await s.from("stops").update(r).eq("id", st.id);
-    else await s.from("stops").insert({ ...r, route_order: next++ });
+    const { error } = st.id ? await s.from("stops").update(r).eq("id", st.id) : await s.from("stops").insert({ ...r, route_order: next++ });
+    if (error) {
+      if (!d.id) await s.from("jobs").delete().eq("id", jobId); // never leave a job without its stops
+      throw error;
+    }
   }
   await refreshJobStatusWith(s, jobId!);
   return jobId!;

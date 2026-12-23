@@ -243,7 +243,7 @@ function Scan() {
       {mode === "in" && pickup && pickup.status === "pending" && mine.length > 0 && missing.length > 0 && scanned > 0 && (
         <button className="btn block" style={{ marginTop: 10 }} onClick={async () => {
           if (!confirm(`Mark picked up with ${missing.length} box${missing.length > 1 ? "es" : ""} missing (${numberRanges(missing)})? The customer will see which are missing.`)) return;
-          await setStopDone(pickup.id, jobId, true); toast("Picked up ✓"); reload();
+          try { await setStopDone(pickup.id, jobId, true); toast("Picked up ✓"); } catch { toast("Not saved. Try again."); } reload();
         }}>Mark picked up anyway ({missing.length} missing)</button>
       )}
       {mode === "out" && stop && stop.status === "pending" && (

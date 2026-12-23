@@ -83,7 +83,8 @@ export async function refreshJobStatus(jobId: string) {
  * crossed out once everything is delivered (and un-crossed on Undo). Returns a note for the driver, if any.
  */
 export async function setStopDone(stopId: string, jobId: string, done: boolean): Promise<string | null> {
-  await sb().from("stops").update({ status: done ? "done" : "pending", completed_at: done ? new Date().toISOString() : null }).eq("id", stopId);
+  const { error } = await sb().from("stops").update({ status: done ? "done" : "pending", completed_at: done ? new Date().toISOString() : null }).eq("id", stopId);
+  if (error) throw error; // not saved: nothing may be crossed out or texted
   const r = await refreshJobStatus(jobId);
   if (r?.source === "api") {
     // Gemsli deliveries: tell Gemsli's server (picked up / delivered / undone)
@@ -98,6 +99,13 @@ export async function setStopDone(stopId: string, jobId: string, done: boolean):
   } catch {
     return "Couldn't reach the Google Doc. It will be crossed out next time.";
   }
+}
+
+/** Pickups of this job that aren't marked done yet (Gemsli jobs have their own box scanning). */
+export async function openPickups(jobId: string): Promise<{ id: string; address_text: string | null }[]> {
+  const { data } = await sb().from("jobs").select("source, stops(id, kind, status, address_text)").eq("id", jobId).maybeSingle();
+  if (!data || data.source === "api") return [];
+  return ((data.stops || []) as any[]).filter((x) => x.kind === "pickup" && x.status === "pending");
 }
 
 // ---------- Gemsli boxes ----------
