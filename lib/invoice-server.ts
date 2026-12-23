@@ -2,6 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { addDays } from "./dates";
 import { todayNY } from "./extract";
 import { invoicePdf } from "./invoicePdf";
+import { nextInvoiceNumber } from "./money";
 
 const esc = (s: unknown) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]!));
 const usd = (n: number) => "$" + n.toFixed(2);
@@ -55,9 +56,9 @@ export async function sendInvoice(s: SupabaseClient, customerId: string, opts: {
   const paid = jobs.reduce((t: number, j: any) => t + Number(m.get(j.id)?.paid || 0), 0);
   const due = total - paid;
 
-  const year = new Date().getFullYear();
-  const { count } = await s.from("invoices").select("id", { count: "exact", head: true }).like("number", `INV-${year}-%`);
-  const number = `INV-${year}-${String((count || 0) + 1).padStart(4, "0")}`;
+  const { data: lastOnes, error: numError } = await s.from("invoices").select("number").order("created_at", { ascending: false }).limit(100);
+  if (numError) return { ok: false, message: "Couldn't get the next invoice number. Nothing was sent." };
+  const number = nextInvoiceNumber((lastOnes || []).map((x: any) => x.number));
   const biz = process.env.BUSINESS_NAME || "Spitzer's Express Messenger Service";
   const phone = process.env.BUSINESS_PHONE || "845-781-6392";
 
