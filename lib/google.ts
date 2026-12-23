@@ -54,6 +54,8 @@ async function explain(r: Response, what = "doc"): Promise<string> {
     if (/has not been used|is disabled/i.test(detail)) return `Turn on the Google ${what === "sheet" ? "Sheets" : "Docs"} API in Google Cloud (APIs & Services → Library).`;
     return `The app can't open this ${what}. Share it with ${who} as an Editor.`;
   }
+  // An Excel file opened in Google Drive looks like a Google Sheet but can't be read
+  try { if (/office file|not supported for this document/i.test((await r.clone().json()).error?.message || "")) return "This is an Excel file, not a Google Sheet. Open it and choose File → Save as Google Sheets, share that one, and use its link."; } catch {}
   try { return (await r.json()).error?.message || `Google error ${r.status}`; } catch { return `Google error ${r.status}`; }
 }
 

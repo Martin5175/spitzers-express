@@ -81,3 +81,38 @@ test("jobs tab: cancel word, and setup never touches existing tabs", () => {
   assert.ok(!JSON.stringify(reqs).includes('"sheetId":1,') && !JSON.stringify(reqs).includes('"sheetId":1}'));
   assert.ok(setupRequests({ sheets: [{ properties: { sheetId: 0, title: "Sheet1" } }] }, 77)[0].updateSheetProperties);
 });
+
+import * as XLSX from "xlsx";
+import { readFileSync } from "node:fs";
+import { copyLink, inviteMessage } from "../lib/sheetInvite.ts";
+
+test("customer template: same columns as the app, starts empty, and its How to tab is never read as jobs", () => {
+  const wb = XLSX.read(readFileSync(new URL("../public/jobs-template.xlsx", import.meta.url)));
+  const asBook = () => ({ sheets: wb.SheetNames.map((title, sheetId) => ({ properties: { sheetId, title }, data: [{ rowData: (XLSX.utils.sheet_to_json(wb.Sheets[title], { header: 1, defval: "" }) as V[][]).map((r) => ({ values: r.map((v) => cell(v)) })) }] })) });
+  assert.deepEqual((XLSX.utils.sheet_to_json(wb.Sheets.Jobs, { header: 1 }) as V[][])[0], [...JOB_COLUMNS]);
+  assert.deepEqual(readJobRows(asBook()), []);
+  XLSX.utils.sheet_add_aoa(wb.Sheets.Jobs, [row()], { origin: "A2" });
+  const rows = readJobRows(asBook())!;
+  assert.equal(rows.length, 1);
+  assert.equal(rowProblem(rows[0].fields, TODAY), null);
+});
+
+test("invite message uses the make-a-copy link", () => {
+  const link = copyLink("https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789/edit?usp=sharing");
+  assert.equal(link, "https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789/copy");
+  assert.equal(copyLink("https://example.com"), null);
+  assert.ok(inviteMessage(link!, "robot@x.iam").includes(link!) && inviteMessage(link!, "robot@x.iam").includes("robot@x.iam"));
+});
+
+test("cross out by stop: pickup columns at pickup, drop-off columns at delivery", () => {
+  const stops = (p: string, d: string) => [{ kind: "pickup", status: p, completed_at: null }, { kind: "dropoff", status: d, completed_at: null }];
+  const rows = read([row("SE-AAAAAA")]);
+  const known = new Map([["SE-AAAAAA", packFields(rows[0].fields)]]);
+  const cross = (j: JobState, r = rows) => planWrites(matchRows(r, known), new Map([["SE-AAAAAA", j]]), TODAY, { byStop: true }).strikes.map((s) => [s.cols, s.on]);
+  assert.deepEqual(cross(job()), []);
+  assert.deepEqual(cross(job({ delivery_status: "picked_up", stops: stops("done", "pending") })), [[[1, 2], true]]);
+  assert.deepEqual(cross(job({ delivery_status: "delivered", stops: stops("done", "done") })), [[[1, 2, 3, 4], true]]);
+  assert.deepEqual(cross(job({ delivery_status: "delivered", stops: stops("pending", "done") })), [[[3, 4], true]]); // pickup never marked
+  // a whole row crossed out before goes back to only what was done
+  assert.deepEqual(cross(job({ delivery_status: "picked_up", stops: stops("done", "pending") }), read([row("SE-AAAAAA")], [0])), [[[0, 3, 4, 5, 6, 7], false]]);
+});
