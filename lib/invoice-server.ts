@@ -1,6 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { addDays } from "./dates";
 import { todayNY } from "./extract";
+import { invoicePdf } from "./invoicePdf";
 
 const esc = (s: unknown) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]!));
 const usd = (n: number) => "$" + n.toFixed(2);
@@ -9,7 +10,7 @@ const usd = (n: number) => "$" + n.toFixed(2);
 export const INVOICE_DAYS = 7;
 
 /**
- * Builds and emails an invoice for a customer's delivered jobs.
+ * Builds and emails an invoice for a customer's delivered jobs, with the same invoice attached as a PDF.
  * With jobIds: exactly those jobs (picked in the app). Without (the Friday invoice): jobs from the last 7 days that
  * haven't been invoiced yet (jobs marked "wants invoice", or all jobs if the customer gets weekly invoices).
  */
@@ -60,10 +61,18 @@ export async function sendInvoice(s: SupabaseClient, customerId: string, opts: {
   const biz = process.env.BUSINESS_NAME || "Spitzer's Express Messenger Service";
   const phone = process.env.BUSINESS_PHONE || "845-781-6392";
 
+  const date = new Date().toLocaleDateString("en-US", { timeZone: "America/New_York" });
+  const period = first === last ? first : `${first} – ${last}`;
+
+  const pdfRows: Parameters<typeof invoicePdf>[0]["rows"] = [];
   const rows = jobs.map((j: any) => {
     const st = (j.stops || []).sort((a: any, b: any) => a.seq - b.seq).map((x: any) => x.address_text).filter(Boolean).join(" → ");
     const ex = (j.job_extras || []).map((e: any) => `${esc(e.label)} ${usd(Number(e.amount))}`).join(", ");
     const mm = m.get(j.id) || { total: 0, paid: 0 };
+    pdfRows.push({
+      date: day(j.job_date), title: st || j.description || "Delivery", charge: Number(mm.total), paid: Number(mm.paid),
+      notes: [st && j.description, (j.job_extras || []).length && "+ " + j.job_extras.map((e: any) => `${e.label} ${usd(Number(e.amount))}`).join(", ")].filter(Boolean),
+    });
     return `<tr><td style="padding:8px;border-bottom:1px solid #eee">${esc(j.job_date)}</td>
       <td style="padding:8px;border-bottom:1px solid #eee">${esc(st || j.description || "Delivery")}${j.description && st ? `<br><small>${esc(j.description)}</small>` : ""}${ex ? `<br><small>+ ${ex}</small>` : ""}</td>
       <td style="padding:8px;border-bottom:1px solid #eee;text-align:right">${usd(Number(mm.total))}</td>
@@ -76,22 +85,31 @@ export async function sendInvoice(s: SupabaseClient, customerId: string, opts: {
       <div>${esc(phone)}</div>
     </div>
     <div style="background:#fffbe3;padding:20px;border-radius:0 0 12px 12px">
-      <p><b>Invoice ${number}</b><br>${new Date().toLocaleDateString("en-US", { timeZone: "America/New_York" })}<br>Deliveries: ${first === last ? first : `${first} – ${last}`}<br>Bill to: ${esc(c.name)}</p>
+      <p><b>Invoice ${number}</b><br>${date}<br>Deliveries: ${period}<br>Bill to: ${esc(c.name)}</p>
       <table style="width:100%;border-collapse:collapse;background:#fff">
         <tr style="background:#3b3839;color:#fff"><th style="padding:8px;text-align:left">Date</th><th style="padding:8px;text-align:left">Delivery</th><th style="padding:8px;text-align:right">Charge</th><th style="padding:8px;text-align:right">Paid</th></tr>
         ${rows}
       </table>
       <p style="text-align:right;font-size:16px">Total: ${usd(total)}<br>Paid: ${usd(paid)}<br><b style="font-size:22px">Amount due: ${usd(due)}</b></p>
       <p>Payment by Zelle, cash or check. Thank you!</p>
+      <p>This invoice is also attached as a PDF.</p>
     </div></div>`;
 
   const key = process.env.RESEND_API_KEY, from = process.env.INVOICE_FROM_EMAIL;
   if (!key || !from) return { ok: false, message: "Invoice email isn't set up yet" };
+  let pdf: string;
+  try {
+    pdf = Buffer.from(await invoicePdf({ number, date, period, billTo: c.name, email: to, business: biz, phone, rows: pdfRows, total, paid, due })).toString("base64");
+  } catch (e) {
+    console.error("invoice pdf", e);
+    return { ok: false, message: "Couldn't make the invoice PDF. Nothing was sent." };
+  }
   const r = await fetch("https://api.resend.com/emails", {
     method: "POST",
     headers: { Authorization: `Bearer ${key}`, "content-type": "application/json" },
     body: JSON.stringify({
       from: `${biz} <${from}>`, to: [to], subject: `Invoice ${number} — ${biz}`, html,
+      attachments: [{ filename: `Invoice ${number}.pdf`, content: pdf }],
       ...(process.env.INVOICE_BCC_EMAIL ? { bcc: [process.env.INVOICE_BCC_EMAIL] } : {}),
     }),
   });
