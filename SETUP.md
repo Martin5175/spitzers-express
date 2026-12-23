@@ -87,7 +87,7 @@ BUSINESS_PHONE                  845-781-6392
 4. Click **Deploy**. After a minute or two you get a link like `spitzers-express.vercel.app`. That link is the app.
 5. Optional: under **Settings → Domains** you can use your own address, like `app.spitzersexpress.com`.
 
-Weekly invoices go out automatically every **Friday at 9 AM**, for deliveries of the last 7 days, to customers set to "weekly invoice", and to any job marked "wants an invoice".
+Weekly invoices go out automatically every **Friday at 9 AM**, for deliveries of the last 7 days, to customers set to "weekly invoice", and to any job marked "wants an invoice". Every invoice email has the invoice attached as a PDF.
 
 ## 7. Put it on the driver's phone
 
