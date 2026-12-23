@@ -8,7 +8,7 @@ import DeliverButton from "@/components/DeliverButton";
 import PaymentSheet from "@/components/PaymentSheet";
 import EditPaymentSheet from "@/components/EditPaymentSheet";
 import { sb } from "@/lib/supabase-browser";
-import { draftPatternKey, loadBoxes, loadContacts, loadJobs, photoUrls, savePreferredPrice, setStopDone, textDelivered, textPhoto, type BoxInfo } from "@/lib/data";
+import { confirmSheetMark, draftPatternKey, loadBoxes, loadContacts, loadJobs, photoUrls, savePreferredPrice, setStopDone, textDelivered, textPhoto, type BoxInfo } from "@/lib/data";
 import { missingNumbers, numberRanges, prettyBoxId } from "@/lib/shipments-core";
 import type { Contact, JobFull } from "@/lib/types";
 import { money } from "@/lib/money";
@@ -113,6 +113,9 @@ export default function JobPage() {
     toast(`${money(job!.price)} saved as the usual price for this trip`);
   }
   async function markStop(stopId: string, done: boolean) {
+    const st = job!.stops.find((x) => x.id === stopId);
+    const where = st?.address_text || "this stop";
+    if (!confirmSheetMark(job!.source, done, done ? where : `${st?.kind === "pickup" ? "pickup" : "delivery"} at ${where}`)) return;
     try {
       const doc = await setStopDone(stopId, id, done);
       if (done) toast("Picked up ✓"); else if (doc) toast(doc);

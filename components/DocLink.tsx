@@ -40,6 +40,7 @@ export default function DocLink({ customerId, customerName, onJobs }: { customer
   }, [customerId]);
   async function toggleByStop() {
     const on = !byStop;
+    if (!confirm(`${on ? "Cross out pickup and drop-off separately" : "Go back to crossing out the whole row"}?\n\nRows already in the sheet change right away. If ${customerName}'s system sends messages when something is crossed out, it may send them for those rows, and that can't be taken back. Safest is when no job is open.`)) return;
     const { error } = await sb().from("app_settings").upsert({ key: crossByStopKey(customerId), value: on ? "on" : "off", updated_at: new Date().toISOString() });
     if (error) { toast("Couldn't save"); return; }
     setByStop(on);

@@ -5,7 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import Shell, { toast } from "@/components/Shell";
 import DeliverButton from "@/components/DeliverButton";
 import { sb } from "@/lib/supabase-browser";
-import { arrivingSoon, loadBoxes, loadContacts, loadJobs, setStopDone, type BoxInfo } from "@/lib/data";
+import { arrivingSoon, confirmSheetMark, loadBoxes, loadContacts, loadJobs, setStopDone, type BoxInfo } from "@/lib/data";
 import { missingNumbers, numberRanges } from "@/lib/shipments-core";
 import type { Contact, JobFull, Stop } from "@/lib/types";
 import { AREAS } from "@/lib/areas";
@@ -201,10 +201,12 @@ function Today() {
   }
 
   async function pickedUp(r: Row) {
+    if (!confirmSheetMark(r.job.source, true, [name(r.contact_id), r.address_text].filter(Boolean).join(", ") || "this stop")) return;
     try { await setStopDone(r.id, r.job_id, true); toast("Picked up ✓"); } catch { toast("Not saved. Try again."); }
     load();
   }
   async function undo(r: Row) {
+    if (!confirmSheetMark(r.job.source, false, `${r.kind === "pickup" ? "pickup" : "delivery"} at ${r.address_text || "this stop"}`)) return;
     try { const doc = await setStopDone(r.id, r.job_id, false); if (doc) toast(doc); } catch { toast("Not saved. Try again."); }
     load();
   }

@@ -101,6 +101,23 @@ export async function setStopDone(stopId: string, jobId: string, done: boolean):
   }
 }
 
+/**
+ * Jobs from a customer's sheet or doc: marking a stop crosses it out there, and some customers' systems then send a
+ * message that can't be taken back. So ask first, naming the address. Other jobs go straight through.
+ */
+export function confirmSheetMark(source: string, done: boolean, where: string): boolean {
+  if (source !== "gdoc") return true;
+  return confirm(done
+    ? `Picked up from ${where}?\n\nThis is marked in the customer's sheet. Their system may message people right away, and that can't be taken back.`
+    : `Undo ${where}?\n\nIf the customer's system already sent a message, it can't be taken back. Marking it again may send a second one.`);
+}
+
+/** The address of a stop, to show before it is marked delivered. */
+export async function stopAddress(stopId: string): Promise<string | null> {
+  const { data } = await sb().from("stops").select("address_text").eq("id", stopId).maybeSingle();
+  return data?.address_text || null;
+}
+
 /** Pickups of this job that aren't marked done yet (Gemsli jobs have their own box scanning). */
 export async function openPickups(jobId: string): Promise<{ id: string; address_text: string | null }[]> {
   const { data } = await sb().from("jobs").select("source, stops(id, kind, status, address_text)").eq("id", jobId).maybeSingle();
