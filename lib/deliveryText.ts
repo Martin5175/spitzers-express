@@ -52,6 +52,10 @@ export async function sendDeliveryText(s: SupabaseClient, input: { photoIds?: st
 
   const stops = (job?.stops || []).sort((a: any, b: any) => a.seq - b.seq);
   const thisStop = stops.find((x: any) => x.id === stopId);
+  // The text says "delivered", so it only goes out for a stop that is marked delivered
+  if (job?.delivery_status === "cancelled" || (thisStop?.kind === "dropoff" && thisStop.status !== "done")) {
+    return { ok: false, message: "Not texted: this stop isn't marked delivered" };
+  }
   let contactId: string | null = null;
   if (mode === "customer") contactId = job?.customer_id;
   else if (mode === "dropoff") contactId = (thisStop?.kind === "dropoff" ? thisStop.contact_id : null) || stops.filter((x: any) => x.kind === "dropoff").map((x: any) => x.contact_id).find(Boolean) || null;

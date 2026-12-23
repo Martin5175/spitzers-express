@@ -4,6 +4,7 @@ import Link from "next/link";
 import Shell, { Sheet, toast } from "@/components/Shell";
 import PaymentSheet from "@/components/PaymentSheet";
 import EditPaymentSheet from "@/components/EditPaymentSheet";
+import InvoiceSheet from "@/components/InvoiceSheet";
 import ContactPicker from "@/components/ContactPicker";
 import { sb } from "@/lib/supabase-browser";
 import { useContacts } from "@/lib/useContacts";
@@ -24,7 +25,7 @@ export default function Money() {
   const [recent, setRecent] = useState<any[]>([]);
   const [pickOpen, setPickOpen] = useState(false);
   const [payFor, setPayFor] = useState<string | null>(null);
-  const [sending, setSending] = useState<string | null>(null);
+  const [invoiceFor, setInvoiceFor] = useState<string | null>(null);
   const [q, setQ] = useState("");
   const [view, setView] = useState<View | null>(null); // nothing picked = welcome screen
   const [editPay, setEditPay] = useState<string | null>(null);
@@ -101,17 +102,6 @@ export default function Money() {
     setRecent(rec.data || []);
   }, [contacts]);
   useEffect(() => { load(); }, [load]);
-
-  async function sendInvoice(cid: string, owed: number) {
-    const c = names[cid];
-    if (!confirm(`Email ${c?.name || "this customer"} an invoice for ${money(owed)} now?`)) return;
-    setSending(cid);
-    const r = await fetch("/api/invoice", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ customerId: cid, now: true }) });
-    const j = await r.json();
-    toast(j.message || (j.ok ? "Invoice sent" : "Invoice failed"));
-    setSending(null);
-    load();
-  }
 
   const shownOwing = owing.filter((o) => hit(o.customer_id, o.balance));
   const shownDue = due.filter((d) => hit(d.customer_id, d.total));
@@ -220,7 +210,7 @@ export default function Money() {
       {show("invoices") && (shownDue.length > 0 || !query) && (
         <>
           <div className="h2">Invoices</div>
-          {!query && <div className="muted small" style={{ marginTop: -4, marginBottom: 6 }}>Weekly invoices go out by themselves every Friday morning. Tap “Send invoice now” to email one right away with what they owe today.</div>}
+          {!query && <div className="muted small" style={{ marginTop: -4, marginBottom: 6 }}>Weekly invoices go out by themselves every Friday morning, for the last 7 days. Tap “Send an invoice” to email one now and choose what goes on it.</div>}
           {!query && due.length === 0 && <div className="card center muted">No invoices waiting 👍</div>}
           {shownDue.map((d) => {
             const c = names[d.customer_id];
@@ -234,8 +224,8 @@ export default function Money() {
                   </Link>
                   <b style={{ color: d.owed > 0.004 ? "var(--red)" : undefined, fontSize: 18 }}>{d.owed > 0.004 ? `Owes ${money(d.owed)}` : "Paid up"}</b>
                 </div>
-                {d.owed > 0.004 && (email
-                  ? <button className="btn block" style={{ marginTop: 8 }} disabled={sending === d.customer_id} onClick={() => sendInvoice(d.customer_id, d.owed)}>{sending === d.customer_id ? "Sending…" : `📧 Send invoice now · ${money(d.owed)}`}</button>
+                {(email
+                  ? <button className="btn block" style={{ marginTop: 8 }} onClick={() => setInvoiceFor(d.customer_id)}>📧 Send an invoice…</button>
                   : <Link href={`/customers/${d.customer_id}`} className="btn block ghost" style={{ marginTop: 8 }}>Add an email to send invoices</Link>)}
               </div>
             );
@@ -275,6 +265,7 @@ export default function Money() {
           onChange={(id) => { if (id) { setPickOpen(false); setPayFor(id); } }}
           onCreated={(c) => setContacts((cs) => [...cs, c])} placeholder="Search customer…" />
       </Sheet>
+      <InvoiceSheet open={!!invoiceFor} onClose={() => setInvoiceFor(null)} onSent={load} customerId={invoiceFor} customerName={invoiceFor ? names[invoiceFor]?.name || "" : ""} email={invoiceFor ? names[invoiceFor]?.invoice_email || names[invoiceFor]?.email || null : null} />
       <PaymentSheet open={!!payFor} onClose={() => setPayFor(null)} onSaved={load} customerId={payFor} customerName={payFor ? names[payFor]?.name || "" : ""} />
       <EditPaymentSheet paymentId={editPay} onClose={() => setEditPay(null)} onSaved={load} />
     </Shell>

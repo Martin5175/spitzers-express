@@ -1,37 +1,55 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { addDays } from "./dates";
+import { todayNY } from "./extract";
 
 const esc = (s: unknown) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]!));
 const usd = (n: number) => "$" + n.toFixed(2);
 
+/** The automatic Friday invoice covers this many days back. */
+export const INVOICE_DAYS = 7;
+
 /**
- * Builds and emails an invoice for a customer's delivered jobs that haven't been invoiced yet
- * (jobs marked "wants invoice", or all jobs if the customer gets weekly invoices).
+ * Builds and emails an invoice for a customer's delivered jobs.
+ * With jobIds: exactly those jobs (picked in the app). Without (the Friday invoice): jobs from the last 7 days that
+ * haven't been invoiced yet (jobs marked "wants invoice", or all jobs if the customer gets weekly invoices).
  */
-export async function sendInvoice(s: SupabaseClient, customerId: string, opts: { now?: boolean } = {}): Promise<{ ok: boolean; message: string }> {
+export async function sendInvoice(s: SupabaseClient, customerId: string, opts: { jobIds?: string[] } = {}): Promise<{ ok: boolean; message: string }> {
   const { data: c } = await s.from("contacts").select("*").eq("id", customerId).single();
   if (!c) return { ok: false, message: "Customer not found" };
   const to = c.invoice_email || c.email;
   if (!to) return { ok: false, message: `${c.name} has no email — add one on their page` };
 
   const cols = "id, job_date, description, price, invoice_requested, stops(seq, kind, address_text), job_extras(label, amount)";
-  let jobs: any[] | null;
-  if (opts.now) {
-    // "Send invoice now": every delivered job that still has money owing, invoiced before or not
-    const { data: open } = await s.from("job_money").select("job_id").eq("customer_id", customerId)
-      .eq("delivery_status", "delivered").gt("balance", 0.004).limit(1000);
-    const openIds = (open || []).map((x: any) => x.job_id);
-    if (!openIds.length) return { ok: false, message: `${c.name} doesn't owe anything right now` };
-    ({ data: jobs } = await s.from("jobs").select(cols).in("id", openIds).order("job_date"));
+  let jobs: any[] = [];
+  if (opts.jobIds) {
+    const picked = [...new Set(opts.jobIds)];
+    for (let i = 0; i < picked.length; i += 100) {
+      const { data, error } = await s.from("jobs").select(cols).eq("customer_id", customerId).eq("delivery_status", "delivered").in("id", picked.slice(i, i + 100));
+      if (error) return { ok: false, message: "Couldn't load the jobs. Nothing was sent." };
+      jobs.push(...(data || []));
+    }
+    if (jobs.length !== picked.length) return { ok: false, message: "Some of these jobs were just changed. Open the invoice again and check the list." };
+    jobs.sort((a, b) => a.job_date.localeCompare(b.job_date));
   } else {
-    let q = s.from("jobs").select(cols).eq("customer_id", customerId).eq("delivery_status", "delivered").is("invoice_id", null).order("job_date");
+    const today = todayNY();
+    let q = s.from("jobs").select(cols).eq("customer_id", customerId).eq("delivery_status", "delivered").is("invoice_id", null)
+      .gte("job_date", addDays(today, -INVOICE_DAYS)).lte("job_date", today).order("job_date");
     if (!c.wants_invoices) q = q.eq("invoice_requested", true);
-    ({ data: jobs } = await q);
+    const { data, error } = await q;
+    if (error) return { ok: false, message: "Couldn't load the jobs. Nothing was sent." };
+    jobs = data || [];
   }
-  if (!jobs?.length) return { ok: false, message: "Nothing to invoice" };
+  if (!jobs.length) return { ok: false, message: "Nothing to invoice" };
 
   const ids = jobs.map((j: any) => j.id);
-  const { data: money } = await s.from("job_money").select("job_id, total, paid, balance").in("job_id", ids);
-  const m = new Map((money || []).map((x: any) => [x.job_id, x]));
+  const m = new Map<string, any>();
+  for (let i = 0; i < ids.length; i += 100) {
+    const { data, error } = await s.from("job_money").select("job_id, total, paid, balance").in("job_id", ids.slice(i, i + 100));
+    if (error) return { ok: false, message: "Couldn't load the amounts. Nothing was sent." };
+    (data || []).forEach((x: any) => m.set(x.job_id, x));
+  }
+  const day = (iso: string) => new Date(iso + "T12:00:00Z").toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+  const first = day(jobs[0].job_date), last = day(jobs[jobs.length - 1].job_date);
   const total = jobs.reduce((t: number, j: any) => t + Number(m.get(j.id)?.total || 0), 0);
   const paid = jobs.reduce((t: number, j: any) => t + Number(m.get(j.id)?.paid || 0), 0);
   const due = total - paid;
@@ -58,7 +76,7 @@ export async function sendInvoice(s: SupabaseClient, customerId: string, opts: {
       <div>${esc(phone)}</div>
     </div>
     <div style="background:#fffbe3;padding:20px;border-radius:0 0 12px 12px">
-      <p><b>Invoice ${number}</b><br>${new Date().toLocaleDateString("en-US", { timeZone: "America/New_York" })}<br>Bill to: ${esc(c.name)}</p>
+      <p><b>Invoice ${number}</b><br>${new Date().toLocaleDateString("en-US", { timeZone: "America/New_York" })}<br>Deliveries: ${first === last ? first : `${first} – ${last}`}<br>Bill to: ${esc(c.name)}</p>
       <table style="width:100%;border-collapse:collapse;background:#fff">
         <tr style="background:#3b3839;color:#fff"><th style="padding:8px;text-align:left">Date</th><th style="padding:8px;text-align:left">Delivery</th><th style="padding:8px;text-align:right">Charge</th><th style="padding:8px;text-align:right">Paid</th></tr>
         ${rows}
@@ -80,6 +98,6 @@ export async function sendInvoice(s: SupabaseClient, customerId: string, opts: {
   if (!r.ok) return { ok: false, message: "Email failed: " + (await r.text()).slice(0, 150) };
 
   const { data: inv } = await s.from("invoices").insert({ number, customer_id: customerId, total: due, sent_to: to, sent_at: new Date().toISOString() }).select("id").single();
-  await s.from("jobs").update({ invoice_id: inv!.id }).in("id", ids);
+  for (let i = 0; inv && i < ids.length; i += 100) await s.from("jobs").update({ invoice_id: inv.id }).in("id", ids.slice(i, i + 100));
   return { ok: true, message: `Invoice ${number} (${usd(due)}) emailed to ${to}` };
 }

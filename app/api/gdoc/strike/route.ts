@@ -3,6 +3,7 @@ import { requireUser } from "@/lib/supabase-server";
 import { syncStrike } from "@/lib/docSync";
 
 export const runtime = "nodejs";
+export const maxDuration = 60;
 
 /** Crosses a delivered job out in the customer's Google Doc (or un-crosses it after Undo). */
 export async function POST(req: Request) {

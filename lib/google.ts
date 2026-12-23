@@ -77,11 +77,22 @@ export async function setStrike(docId: string, ranges: { start: number; end: num
   if (!r.ok) throw new Error(await explain(r));
 }
 
-async function getSheet(id: string): Promise<any> {
-  const fields = "properties.title,sheets(properties(sheetId,title,hidden),data(rowData(values(formattedValue,note,effectiveFormat.textFormat.strikethrough,userEnteredFormat.textFormat.strikethrough))))";
+export async function getSheet(id: string): Promise<any> {
+  const fields = "properties.title,sheets(properties(sheetId,title,hidden),data(rowData(values(formattedValue,effectiveValue.numberValue,note,effectiveFormat.textFormat.strikethrough,userEnteredFormat.textFormat.strikethrough))))";
   const r = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(id)}?includeGridData=true&fields=${encodeURIComponent(fields)}`, { headers: { Authorization: `Bearer ${await token()}` } });
   if (!r.ok) throw new Error(await explain(r, "sheet"));
   return r.json();
+}
+
+/** Sends changes to a spreadsheet (all or none are applied). */
+export async function batchSheet(id: string, requests: any[]): Promise<void> {
+  if (!requests.length) return;
+  const r = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(id)}:batchUpdate`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${await token()}`, "content-type": "application/json" },
+    body: JSON.stringify({ requests }),
+  });
+  if (!r.ok) throw new Error(await explain(r, "sheet"));
 }
 
 /** Reads a linked Google Doc or Google Sheet ("sheet:<id>") as lines. */
@@ -105,10 +116,5 @@ export async function strikeParas(id: string, paras: DocPara[], on: boolean): Pr
       fields: "userEnteredFormat.textFormat.strikethrough",
     },
   }));
-  const r = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(id.slice(6))}:batchUpdate`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${await token()}`, "content-type": "application/json" },
-    body: JSON.stringify({ requests }),
-  });
-  if (!r.ok) throw new Error(await explain(r, "sheet"));
+  await batchSheet(id.slice(6), requests);
 }

@@ -31,6 +31,9 @@ function Today() {
   // Areas whose route the driver already started today: area → time
   const [locks, setLocks] = useState<Record<string, string>>({});
 
+  // Rows in a customer's sheet that couldn't become a job, so nothing is missed quietly
+  const [sheetIssues, setSheetIssues] = useState<Record<string, { customer: string; list: string[] }>>({});
+
   const load = useCallback(async () => {
     const [j, c, heldStops, lk] = await Promise.all([
       loadJobs({ date }), loadContacts(),
@@ -73,8 +76,14 @@ function Today() {
         if (!stop && r.added) {
           const who = [...new Set((r.results || []).filter((x: any) => x.added).map((x: any) => x.customer))].join(", ");
           toast(`📄 ${r.added} new job${r.added > 1 ? "s" : ""} from ${who}'s Google Doc/Sheet`);
-          load();
         }
+        if (!stop && r.changed) toast(`📄 ${r.changed} job${r.changed > 1 ? "s were" : " was"} changed or cancelled in a customer's Google Sheet`);
+        if (!stop && (r.added || r.changed)) load();
+        if (!stop) setSheetIssues((was) => {
+          const next = { ...was };
+          (r.results || []).forEach((x: any) => { const list = x.error ? [x.error] : x.problems || []; if (list.length) next[x.source_id] = { customer: x.customer, list }; else delete next[x.source_id]; });
+          return next;
+        });
       } catch {}
     };
     look();
@@ -192,13 +201,11 @@ function Today() {
   }
 
   async function pickedUp(r: Row) {
-    await setStopDone(r.id, r.job_id, true);
-    toast("Picked up ✓");
+    try { await setStopDone(r.id, r.job_id, true); toast("Picked up ✓"); } catch { toast("Not saved. Try again."); }
     load();
   }
   async function undo(r: Row) {
-    const doc = await setStopDone(r.id, r.job_id, false);
-    if (doc) toast(doc);
+    try { const doc = await setStopDone(r.id, r.job_id, false); if (doc) toast(doc); } catch { toast("Not saved. Try again."); }
     load();
   }
   async function moveLeftoverToToday() {
@@ -223,6 +230,14 @@ function Today() {
         </div>
       }
     >
+      {Object.entries(sheetIssues).map(([id, x]) => (
+        <div key={id} className="note warn" style={{ marginBottom: 12 }}>
+          <b>📄 {x.customer}&apos;s sheet: not on your route yet</b>
+          {x.list.slice(0, 6).map((p) => <div key={p} className="small">{p}</div>)}
+          {x.list.length > 6 && <div className="small">and {x.list.length - 6} more</div>}
+        </div>
+      ))}
+
       {leftover.length > 0 && (
         <div className="note warn" style={{ marginBottom: 12 }}>
           <b>{leftover.length} unfinished job{leftover.length > 1 ? "s" : ""} from earlier days.</b>

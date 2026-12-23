@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { toast } from "./Shell";
 import { sourceKind, sourceUrl } from "@/lib/docLines";
 
-type Source = { id: string; doc_id: string; title: string | null; last_checked_at: string | null; last_error: string | null };
+type Source = { id: string; doc_id: string; title: string | null; last_checked_at: string | null; last_error: string | null; jobs_tab?: boolean };
 
 function ago(iso: string | null) {
   if (!iso) return "not yet";
@@ -18,6 +18,7 @@ export default function DocLink({ customerId, customerName, onJobs }: { customer
   const [mode, setMode] = useState<"new" | "open">("new");
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState(false);
+  const [problems, setProblems] = useState<string[]>([]);
 
   const load = useCallback(async () => {
     try { setInfo(await (await fetch(`/api/gdoc?customerId=${customerId}`)).json()); } catch {}
@@ -29,15 +30,26 @@ export default function DocLink({ customerId, customerName, onJobs }: { customer
     const r = await (await fetch("/api/gdoc", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ customerId, url, mode }) })).json();
     toast(r.message);
     setBusy(false);
-    if (r.ok) { setUrl(""); setOpen(false); await load(); if (mode === "open") check(); }
+    if (r.ok) { setUrl(""); setOpen(false); await load(); if (mode === "open" && !/spreadsheets/.test(url)) check(); }
+  }
+  async function setup(src: Source) {
+    if (!confirm("Add a tab called “Jobs” to this sheet? From then on only that tab is read. The other tabs stay as they are. Rows there that aren't on the route yet have to be written in the Jobs tab.")) return;
+    setBusy(true);
+    try {
+      const r = await (await fetch("/api/gdoc", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ setup: src.id }) })).json();
+      toast(r.message);
+    } catch { toast("No connection"); }
+    setBusy(false);
+    load();
   }
   async function check() {
     setBusy(true);
     try {
       const r = await (await fetch("/api/gdoc/check", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ force: true, customerId }) })).json();
       const err = r.results?.find((x: any) => x.error)?.error;
-      toast(err ? "⚠️ " + err : r.added ? `✓ ${r.added} new job${r.added > 1 ? "s" : ""} added` : "No new jobs in the doc");
-      if (r.added) onJobs?.();
+      setProblems((r.results || []).flatMap((x: any) => x.problems || []));
+      toast(err ? "⚠️ " + err : r.changed && !r.added ? `✓ ${r.changed} job${r.changed > 1 ? "s" : ""} updated` : r.added ? `✓ ${r.added} new job${r.added > 1 ? "s" : ""} added` : "No new jobs in the doc");
+      if (r.added || r.changed) onJobs?.();
     } catch { toast("No connection"); }
     setBusy(false);
     load();
@@ -62,8 +74,17 @@ export default function DocLink({ customerId, customerName, onJobs }: { customer
           </div>
           {src.last_error && <div className="note bad small" style={{ marginTop: 8 }}>{src.last_error}</div>}
           <p className="muted small" style={{ marginBottom: 0 }}>
-            New {src.doc_id.startsWith("sheet:") ? "rows in this sheet" : "lines in this doc"} become jobs for {customerName} by themselves. When a job is delivered, it&apos;s crossed out there so the office knows.
+            {src.jobs_tab
+              ? <>Each row in the <b>Jobs</b> tab is one job for {customerName}. The app fills in the Job # and Status there: received, picked up, delivered, or what to fix.</>
+              : <>New {src.doc_id.startsWith("sheet:") ? "rows in this sheet" : "lines in this doc"} become jobs for {customerName} by themselves. When a job is delivered, it&apos;s crossed out there so the office knows.</>}
           </p>
+          {problems.length > 0 && <div className="note warn small" style={{ marginTop: 8 }}><b>Not made into jobs yet:</b>{problems.map((p) => <div key={p}>{p}</div>)}</div>}
+          {src.doc_id.startsWith("sheet:") && !src.jobs_tab && (
+            <div className="note warn small" style={{ marginTop: 8 }}>
+              This sheet has no fixed columns, so the app has to guess which address is which. Add the Jobs tab so nothing gets mixed up.
+              <button className="btn primary block" style={{ marginTop: 8 }} disabled={busy} onClick={() => setup(src)}>Set up the Jobs tab</button>
+            </div>
+          )}
           <button className="btn block" style={{ marginTop: 10 }} disabled={busy} onClick={check}>{busy ? "Checking…" : "🔄 Check it now"}</button>
           <button className="link" onClick={() => unlink(src)}>Stop reading it</button>
         </div>
@@ -84,6 +105,7 @@ export default function DocLink({ customerId, customerName, onJobs }: { customer
               </div>
               <div className="small" style={{ marginTop: 12 }}><b>2.</b> Paste its link:</div>
               <input className="input" style={{ marginTop: 6 }} placeholder="https://docs.google.com/spreadsheets/d/…  or  /document/d/…" value={url} onChange={(e) => setUrl(e.target.value)} />
+              <div className="muted small" style={{ marginTop: 6 }}>In a Google Sheet, the app adds a <b>Jobs</b> tab with the right columns for you.</div>
               <div className="chips" style={{ marginTop: 10 }}>
                 <button className={"chip" + (mode === "new" ? " on" : "")} onClick={() => setMode("new")}>Only new lines/rows from now</button>
                 <button className={"chip" + (mode === "open" ? " on" : "")} onClick={() => setMode("open")}>Also ones not crossed out yet</button>

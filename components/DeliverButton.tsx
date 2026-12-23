@@ -1,6 +1,6 @@
 "use client";
 import { useRef, useState } from "react";
-import { setStopDone, textDelivered, textPhoto, uploadPhoto } from "@/lib/data";
+import { openPickups, setStopDone, textDelivered, textPhoto, uploadPhoto } from "@/lib/data";
 import { Sheet, toast } from "./Shell";
 
 /**
@@ -63,6 +63,17 @@ export default function DeliverButton({ jobId, stopId, onDone, className = "btn 
     finish();
   }
 
+  /** Delivered before the pickup was marked? Ask, so a wrong tap doesn't text anybody. */
+  async function start() {
+    const open = await openPickups(jobId).catch(() => []);
+    if (open.length) {
+      const where = open.map((p) => p.address_text || "no address").join(", ");
+      if (!confirm(`This job isn't marked picked up yet (${where}).\n\nDid you pick it up? OK marks it picked up and continues.`)) return;
+      try { for (const p of open) await setStopDone(p.id, jobId, true); } catch { toast("Not saved. Try again."); return; }
+    }
+    setOpen(true);
+  }
+
   function finish() {
     setBusy(null);
     if (cam.current) cam.current.value = "";
@@ -74,7 +85,7 @@ export default function DeliverButton({ jobId, stopId, onDone, className = "btn 
     <>
       <input ref={cam} type="file" accept="image/*" capture="environment" className="hidden" onChange={(e) => withPhotos(e.target.files)} />
       <input ref={pick} type="file" accept="image/*" multiple className="hidden" onChange={(e) => withPhotos(e.target.files)} />
-      <button type="button" className={className} disabled={!!busy} onClick={() => setOpen(true)}>{busy || label}</button>
+      <button type="button" className={className} disabled={!!busy} onClick={start}>{busy || label}</button>
       <Sheet open={open} onClose={() => setOpen(false)}>
         <h3>Delivered</h3>
         <div className="stack" style={{ marginTop: 12 }}>
