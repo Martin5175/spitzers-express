@@ -1,6 +1,6 @@
 "use client";
 import { useRef, useState } from "react";
-import { openPickups, setStopDone, textDelivered, textPhoto, uploadPhoto } from "@/lib/data";
+import { openPickups, stopAddress, setStopDone, textDelivered, textPhoto, uploadPhoto } from "@/lib/data";
 import { Sheet, toast } from "./Shell";
 
 /**
@@ -13,6 +13,7 @@ export default function DeliverButton({ jobId, stopId, onDone, className = "btn 
   const cam = useRef<HTMLInputElement>(null);
   const pick = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(false);
+  const [where, setWhere] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
   function say(...parts: (string | null | undefined)[]) {
@@ -65,7 +66,8 @@ export default function DeliverButton({ jobId, stopId, onDone, className = "btn 
 
   /** Delivered before the pickup was marked? Ask, so a wrong tap doesn't text anybody. */
   async function start() {
-    const open = await openPickups(jobId).catch(() => []);
+    const [open, address] = await Promise.all([openPickups(jobId).catch(() => []), stopAddress(stopId).catch(() => null)]);
+    setWhere(address);
     if (open.length) {
       const where = open.map((p) => p.address_text || "no address").join(", ");
       if (!confirm(`This job isn't marked picked up yet (${where}).\n\nDid you pick it up? OK marks it picked up and continues.`)) return;
@@ -88,6 +90,7 @@ export default function DeliverButton({ jobId, stopId, onDone, className = "btn 
       <button type="button" className={className} disabled={!!busy} onClick={start}>{busy || label}</button>
       <Sheet open={open} onClose={() => setOpen(false)}>
         <h3>Delivered</h3>
+        {where && <div className="stop-addr">{where}</div>}
         <div className="stack" style={{ marginTop: 12 }}>
           <button className="btn green block xl" onClick={() => cam.current?.click()}>📷 Take photo</button>
           <button className="btn primary block xl" onClick={textOnly}>💬 Send text without photo</button>

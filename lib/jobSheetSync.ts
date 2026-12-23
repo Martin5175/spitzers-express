@@ -72,25 +72,33 @@ async function crossesByStop(s: SupabaseClient, customerId: string): Promise<boo
 }
 
 /**
- * Makes the Status column and the cross-outs match the app. Reads the sheet again after writing: if the office
- * added or sorted rows at that very moment, whatever landed on the wrong row is put right.
+ * Makes the Status column and the cross-outs match the app.
+ * A cross-out can set off a message in the customer's own system that can't be taken back. So right before crossing
+ * anything out, both the sheet and the jobs are read again: never from an older look, which an Undo, a sorted sheet
+ * or an added row may have made wrong. Afterwards the sheet is read once more to put right anything that still moved.
  */
-async function writeBack(bookId: string, known: Map<string, Known>, onlyJobs: boolean, byStop: boolean, first?: SheetRow[]): Promise<SheetRow[]> {
-  let rows = first || (await readRows(bookId));
-  for (let round = 0; round < 3; round++) {
-    const w = planWrites(match(rows, known), states(known), todayNY(), { onlyJobs, byStop });
+async function writeBack(s: SupabaseClient, sourceId: string, bookId: string, onlyJobs: boolean, byStop: boolean, first?: { rows: SheetRow[]; known: Map<string, Known> }) {
+  let look = first, fresh = false;
+  for (let round = 0; round < 4; round++) {
+    if (!look) {
+      // the sheet is read last, so as little time as possible passes before writing
+      const { jobs: known } = await loadKnown(s, sourceId);
+      look = { known, rows: await readRows(bookId) };
+      fresh = true;
+    }
+    const w = planWrites(match(look.rows, look.known), states(look.known), todayNY(), { onlyJobs, byStop });
     if (!w.cells.length && !w.strikes.length) break;
-    await batchSheet(bookId, writeRequests(w.cells, w.strikes));
-    rows = await readRows(bookId);
+    if (fresh || !w.strikes.some((x) => x.on)) await batchSheet(bookId, writeRequests(w.cells, w.strikes));
+    look = undefined;
   }
-  return rows;
 }
 
 /** After a stop is done or undone: updates this sheet's Status column now. */
 export async function pushJobSheet(s: SupabaseClient, sourceId: string, bookId: string, jobId: string): Promise<{ found: boolean; state: JobState | null }> {
-  const [{ jobs }, { data: src, error }] = await Promise.all([loadKnown(s, sourceId), s.from("doc_sources").select("customer_id").eq("id", sourceId).single()]);
+  const { data: src, error } = await s.from("doc_sources").select("customer_id").eq("id", sourceId).single();
   if (error) throw new Error(error.message);
-  const rows = await writeBack(bookId, jobs, true, await crossesByStop(s, src.customer_id));
+  await writeBack(s, sourceId, bookId, true, await crossesByStop(s, src.customer_id));
+  const [{ jobs }, rows] = await Promise.all([loadKnown(s, sourceId), readRows(bookId)]);
   const mine = [...jobs].find(([, k]) => k.job_id === jobId);
   return { found: !!mine && rows.some((r) => r.id === mine[0]), state: mine ? mine[1].job : null };
 }
@@ -249,7 +257,7 @@ async function runCheck(s: SupabaseClient, src: any, customer: string, force: bo
   }
 
   if (ready.length || changed) { ({ jobs: known } = await loadKnown(s, src.id)); rows = await readRows(bookId); }
-  await writeBack(bookId, known, false, await crossesByStop(s, src.customer_id), rows);
+  await writeBack(s, src.id, bookId, false, await crossesByStop(s, src.customer_id), { rows, known });
   if (failure) throw failure;
   return { seen, result: { added, changed, waiting, problems } as JobSheetResult };
 }
