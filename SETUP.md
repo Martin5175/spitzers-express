@@ -131,11 +131,12 @@ Nothing to set up. When he taps **✓ Delivered**, he picks:
 
 **The Jobs tab: one row = one job**
 
-| Date | Pickup Name | Pickup Address | Drop-off Name | Drop-off Address | Items | Price | Notes | Job # | Status |
-|---|---|---|---|---|---|---|---|---|---|
-| 12/24 | Horowitz | 12 Quickway Unit 303, Monroe | Tversky | 1234 47th St, Brooklyn | 2 boxes | 35 | Ring bell | *app* | *app* |
+| Date | Pickup Name | Pickup Address | Pickup Phone | Drop-off Name | Drop-off Address | Drop-off Phone | Items | Price | Notes | Job # | Status |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 12/24 | Horowitz | 12 Quickway Unit 303, Monroe | 845-555-9876 | Tversky | 1234 47th St, Brooklyn | 845-555-1234 | 2 boxes | 35 | Ring bell | *app* | *app* |
 
 - **Must be filled in:** Date, Pickup Address, Drop-off Address. Everything else is optional. No price = the price of the same trip last time.
+- **Pickup Phone** and **Drop-off Phone** are shown to the driver with a Call button. The app does not text them. A Jobs tab made before these columns: open the customer and tap **Add the phone columns**.
 - **Job #** and **Status** are filled in by the app. Status shows what's wrong ("Fix: drop-off address is missing"), or Received, Picked up, Delivered.
 - Only a **delivered** job is crossed out. To cross out the pickup name and address at pickup, and the drop-off name and address at delivery, turn on **Cross out pickup and drop-off separately** on that customer's page.
 - **To change a job:** edit its row. It updates the job until pickup. After pickup the Status says to call.

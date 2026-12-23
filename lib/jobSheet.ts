@@ -3,16 +3,18 @@
 // Pure functions (no network) so they can be tested.
 import { parseDateCell } from "./importSheet.ts";
 
-export const JOB_COLUMNS = ["Date", "Pickup Name", "Pickup Address", "Drop-off Name", "Drop-off Address", "Items", "Price", "Notes", "Job #", "Status"] as const;
+export const JOB_COLUMNS = ["Date", "Pickup Name", "Pickup Address", "Pickup Phone", "Drop-off Name", "Drop-off Address", "Drop-off Phone", "Items", "Price", "Notes", "Job #", "Status"] as const;
 export const SKIP_ID = "-"; // Job # of a row the app must leave alone
 export const ROW_KEY = "row:"; // doc_lines.line_key of a Jobs-tab row is "row:<Job #>"
 
-const FIELDS = ["date", "pickupName", "pickupAddress", "dropoffName", "dropoffAddress", "items", "price", "notes"] as const;
+const FIELDS = ["date", "pickupName", "pickupAddress", "dropoffName", "dropoffAddress", "items", "price", "notes", "dropoffPhone", "pickupPhone"] as const; // saved in this order: only add at the end
 type Field = (typeof FIELDS)[number];
 export type SheetFields = Record<Field, string>; // date is YYYY-MM-DD, or what was typed when it isn't a date
 
 const HEADINGS: Record<string, Field | "id" | "status"> = {
   date: "date", pickupname: "pickupName", pickupaddress: "pickupAddress", dropoffname: "dropoffName", dropoffaddress: "dropoffAddress",
+  pickupphone: "pickupPhone", pickupphonenumber: "pickupPhone",
+  dropoffphone: "dropoffPhone", dropoffphonenumber: "dropoffPhone", phone: "dropoffPhone", phonenumber: "dropoffPhone",
   items: "items", item: "items", boxes: "items", price: "price", notes: "notes", note: "notes", job: "id", status: "status",
 };
 
@@ -109,13 +111,21 @@ export function rowProblem(f: SheetFields, today: string): string | null {
   if (!f.pickupAddress) out.push("pickup address is missing");
   if (!f.dropoffAddress) out.push("drop-off address is missing");
   if (f.price && priceOf(f.price) == null) out.push("price isn't a number");
+  const short = (v: string) => !!v && v.replace(/\D/g, "").length < 10;
+  if (short(f.pickupPhone)) out.push("pickup phone isn't complete");
+  if (short(f.dropoffPhone)) out.push("drop-off phone isn't complete");
   return out.length ? out.join(", ") : null;
 }
 
 export const wantsCancel = (status: string) => /^cancel(l?ed)?[.!]?$/i.test(status.trim());
 
 // ---- matching rows to jobs ---------------------------------------------------
-export const packFields = (f: SheetFields) => JSON.stringify(FIELDS.map((k) => f[k]));
+/** Empty phones at the end are left out, so rows saved before the phone columns existed still count as unchanged. */
+export const packFields = (f: SheetFields) => {
+  const v = FIELDS.map((k) => f[k]);
+  while (v.length > FIELDS.indexOf("dropoffPhone") && !v[v.length - 1]) v.pop();
+  return JSON.stringify(v);
+};
 export function unpackFields(s: string): SheetFields | null {
   try {
     const a = JSON.parse(s);
@@ -232,6 +242,30 @@ export function writeRequests(cells: CellWrite[], strikes: StrikeWrite[]): any[]
   ];
 }
 
+/** Puts the phone columns into Jobs tabs made before they existed, each right after its address. */
+export function phoneColumnRequests(book: any): any[] {
+  const out: any[] = [];
+  for (const tab of book?.sheets || []) {
+    if (tab.properties?.hidden) continue;
+    const rows: any[] = (tab.data?.[0]?.rowData || []).slice(0, 10);
+    const row = rows.findIndex((r) => headings(r?.values || []));
+    const cols = row >= 0 && headings(rows[row].values);
+    if (!cols) continue;
+    const sheetId = tab.properties?.sheetId ?? 0;
+    const missing = [
+      ...(cols.pickupPhone == null ? [{ at: cols.pickupAddress! + 1, value: "Pickup Phone" }] : []),
+      ...(cols.dropoffPhone == null ? [{ at: cols.dropoffAddress! + 1, value: "Drop-off Phone" }] : []),
+    ].sort((a, b) => b.at - a.at); // from the right, so adding one doesn't move the place of the other
+    for (const { at, value } of missing) out.push(
+      { insertDimension: { range: { sheetId, dimension: "COLUMNS", startIndex: at, endIndex: at + 1 }, inheritFromBefore: true } },
+      { updateDimensionProperties: { range: { sheetId, dimension: "COLUMNS", startIndex: at, endIndex: at + 1 }, properties: { pixelSize: 130 }, fields: "pixelSize" } },
+      { repeatCell: { range: { sheetId, startRowIndex: row + 1, startColumnIndex: at, endColumnIndex: at + 1 }, cell: { userEnteredFormat: { numberFormat: { type: "TEXT" }, textFormat: { strikethrough: false } } }, fields: "userEnteredFormat(numberFormat,textFormat.strikethrough)" } },
+      ...writeRequests([{ sheetId, row, col: at, value }], []),
+    );
+  }
+  return out;
+}
+
 /** Makes the Jobs tab: in the first tab when the spreadsheet is blank, else as a new tab (nothing else is touched). */
 export function setupRequests(book: any, newSheetId: number): any[] {
   const tabs = (book?.sheets || []).map((t: any) => t.properties || {});
@@ -243,7 +277,7 @@ export function setupRequests(book: any, newSheetId: number): any[] {
   const col = (from: number, to = from) => ({ sheetId, startColumnIndex: from, endColumnIndex: to + 1 });
   const body = (from: number, to = from) => ({ ...col(from, to), startRowIndex: 1 });
   const format = (from: number, userEnteredFormat: any, fields: string, to = from) => ({ repeatCell: { range: body(from, to), cell: { userEnteredFormat }, fields: `userEnteredFormat.${fields}` } });
-  const widths = [110, 150, 260, 150, 260, 150, 80, 220, 110, 260];
+  const widths = [110, 150, 260, 130, 150, 260, 130, 150, 80, 220, 110, 260];
   return [
     blank ? { updateSheetProperties: { properties: { sheetId, title, index: 0 }, fields: "title,index" } } : { addSheet: { properties: { sheetId, title, index: 0 } } },
     { updateSheetProperties: { properties: { sheetId, gridProperties: { frozenRowCount: 1 } }, fields: "gridProperties.frozenRowCount" } },
@@ -256,10 +290,10 @@ export function setupRequests(book: any, newSheetId: number): any[] {
     },
     ...widths.map((pixelSize, i) => ({ updateDimensionProperties: { range: { sheetId, dimension: "COLUMNS", startIndex: i, endIndex: i + 1 }, properties: { pixelSize }, fields: "pixelSize" } })),
     format(0, { numberFormat: { type: "DATE", pattern: "ddd m/d/yyyy" } }, "numberFormat"),
-    format(1, { numberFormat: { type: "TEXT" } }, "numberFormat", 5),
-    format(7, { numberFormat: { type: "TEXT" } }, "numberFormat"),
-    format(8, { backgroundColor: { red: 0.94, green: 0.94, blue: 0.94 } }, "backgroundColor", 9),
+    format(1, { numberFormat: { type: "TEXT" } }, "numberFormat", 7),
+    format(9, { numberFormat: { type: "TEXT" } }, "numberFormat"),
+    format(10, { backgroundColor: { red: 0.94, green: 0.94, blue: 0.94 } }, "backgroundColor", 11),
     { setDataValidation: { range: body(0), rule: { condition: { type: "DATE_IS_VALID" }, strict: true, inputMessage: "Type a date, like 12/24" } } },
-    { addProtectedRange: { protectedRange: { range: col(8), description: "The app fills in the Job #", warningOnly: true } } },
+    { addProtectedRange: { protectedRange: { range: col(10), description: "The app fills in the Job #", warningOnly: true } } },
   ];
 }

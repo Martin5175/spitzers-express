@@ -3,7 +3,7 @@ import { createHash, randomInt } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { batchSheet, getSheet } from "./google";
 import {
-  changedFields, jobDay, matchRows, packFields, planWrites, priceOf, readJobRows, ROW_KEY, rowProblem, setupRequests, SKIP_ID, started,
+  changedFields, jobDay, matchRows, packFields, phoneColumnRequests, planWrites, priceOf, readJobRows, ROW_KEY, rowProblem, setupRequests, SKIP_ID, started,
   unpackFields, wantsCancel, writeRequests, type JobState, type RowMatch, type SheetFields, type SheetRow,
 } from "./jobSheet";
 import { customerHistoryWith, saveDraftWith, type Draft, type DraftStop } from "./jobs-core";
@@ -108,13 +108,17 @@ async function flagOnce(s: SupabaseClient, jobId: string, message: string) {
   if (!data?.length) await s.from("review_flags").insert({ kind: "gdoc", job_id: jobId, message });
 }
 
-/** Adds the Jobs tab if it isn't there. */
-export async function setupJobSheet(bookId: string): Promise<{ title: string; created: boolean }> {
+/** Adds the Jobs tab if it isn't there. updated: the tab was there and got the phone columns. */
+export async function setupJobSheet(bookId: string): Promise<{ title: string; created: boolean; updated: boolean }> {
   const book = await getSheet(bookId);
   const title = book.properties?.title || "Google Sheet";
-  if (readJobRows(book)) return { title, created: false };
+  if (readJobRows(book)) {
+    const add = phoneColumnRequests(book);
+    await batchSheet(bookId, add);
+    return { title, created: false, updated: add.length > 0 };
+  }
   await batchSheet(bookId, setupRequests(book, randomInt(1, 2 ** 31 - 1)));
-  return { title, created: true };
+  return { title, created: true, updated: false };
 }
 
 /** The job already made for this Job #, e.g. when the sheet was unlinked and linked again. */
@@ -262,10 +266,10 @@ async function runCheck(s: SupabaseClient, src: any, customer: string, force: bo
   return { seen, result: { added, changed, waiting, problems } as JobSheetResult };
 }
 
-const describe = (f: SheetFields) => `${f.date}, from ${[f.pickupName, f.pickupAddress].filter(Boolean).join(", ")} to ${[f.dropoffName, f.dropoffAddress].filter(Boolean).join(", ")}${f.items ? `, ${f.items}` : ""}${f.notes ? ` (${f.notes})` : ""}`;
+const describe = (f: SheetFields) => `${f.date}, from ${[f.pickupName, f.pickupAddress, f.pickupPhone].filter(Boolean).join(", ")} to ${[f.dropoffName, f.dropoffAddress, f.dropoffPhone].filter(Boolean).join(", ")}${f.items ? `, ${f.items}` : ""}${f.notes ? ` (${f.notes})` : ""}`;
 
-/** What the driver sees on a stop: the name exactly as written, and the notes. */
-const stopNote = (name: string, linked: boolean, notes: string) => [name && !linked ? `Name: ${name}` : "", notes].filter(Boolean).join(" · ");
+/** What the driver sees on a stop: the name and phone exactly as written, and the notes. */
+const stopNote = (name: string, linked: boolean, notes: string, phone: string) => [name && !linked ? `Name: ${name}` : "", phone ? `Phone: ${phone}` : "", notes].filter(Boolean).join(" · ");
 
 /**
  * A saved contact is linked only when it is certainly the same one: the exact name, only one with that name,
@@ -281,11 +285,11 @@ function contactFor(name: string, address: string, customerId: string, contacts:
 }
 
 function draftFromRow(f: SheetFields, o: { today: string; id: string; customerId: string; contacts: Contact[]; addrs: Address[]; history: Awaited<ReturnType<typeof customerHistoryWith>> }): Draft {
-  const stop = (kind: "pickup" | "dropoff", name: string, address: string): DraftStop => {
+  const stop = (kind: "pickup" | "dropoff", name: string, address: string, phone: string): DraftStop => {
     const contact_id = contactFor(name, address, o.customerId, o.contacts, o.addrs);
-    return { kind, contact_id, address_id: null, address_text: address, area: detectArea(address), instructions: stopNote(name, !!contact_id, f.notes) };
+    return { kind, contact_id, address_id: null, address_text: address, area: detectArea(address), instructions: stopNote(name, !!contact_id, f.notes, phone) };
   };
-  const stops = [stop("pickup", f.pickupName, f.pickupAddress), stop("dropoff", f.dropoffName, f.dropoffAddress)];
+  const stops = [stop("pickup", f.pickupName, f.pickupAddress, f.pickupPhone), stop("dropoff", f.dropoffName, f.dropoffAddress, f.dropoffPhone)];
   const flags: string[] = [];
   let price = f.price ? String(priceOf(f.price)) : "";
   if (!price) {
@@ -309,12 +313,12 @@ async function updateJob(s: SupabaseClient, jobId: string, was: SheetFields, now
   if (list.length !== 2 || list[0].kind !== "pickup" || list[1].kind !== "dropoff" || list.some((x: any) => x.status === "done")) return false;
   const diff = new Set<string>(changedFields(was, now));
   const stops: DraftStop[] = list.map((st: any, i: number) => {
-    const [nameKey, addrKey] = i === 0 ? (["pickupName", "pickupAddress"] as const) : (["dropoffName", "dropoffAddress"] as const);
+    const [nameKey, addrKey, phoneKey] = i === 0 ? (["pickupName", "pickupAddress", "pickupPhone"] as const) : (["dropoffName", "dropoffAddress", "dropoffPhone"] as const);
     const d: DraftStop = { id: st.id, kind: st.kind, contact_id: st.contact_id, address_id: st.address_id, address_text: st.address_text || "", area: st.area, instructions: st.instructions || "" };
     if (diff.has(addrKey)) { d.address_text = now[addrKey]; d.address_id = null; d.area = detectArea(now[addrKey]); }
-    if (diff.has(nameKey) || diff.has(addrKey) || diff.has("notes")) {
+    if (diff.has(nameKey) || diff.has(addrKey) || diff.has("notes") || diff.has(phoneKey)) {
       if (diff.has(nameKey) || diff.has(addrKey)) d.contact_id = null; // may be someone else now
-      d.instructions = stopNote(now[nameKey], !!d.contact_id, now.notes);
+      d.instructions = stopNote(now[nameKey], !!d.contact_id, now.notes, now[phoneKey]);
     }
     return d;
   });

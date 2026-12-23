@@ -77,7 +77,7 @@ export default function DocLink({ customerId, customerName, onJobs }: { customer
     if (r.ok) { setUrl(""); setOpen(false); await load(); if (mode === "open") check(); }
   }
   async function setup(src: Source) {
-    if (!confirm("Add a tab called “Jobs” to this sheet? From then on only that tab is read. The other tabs stay as they are. Rows there that aren't on the route yet have to be written in the Jobs tab.")) return;
+    if (!confirm(src.jobs_tab ? "Add the Pickup Phone and Drop-off Phone columns to the Jobs tab, if they aren't there yet? If the customer's own system reads this sheet, ask them first: the other columns move to the right." : "Add a tab called “Jobs” to this sheet? From then on only that tab is read. The other tabs stay as they are. Rows there that aren't on the route yet have to be written in the Jobs tab.")) return;
     setBusy(true);
     try {
       const r = await (await fetch("/api/gdoc", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ setup: src.id }) })).json();
@@ -136,6 +136,7 @@ export default function DocLink({ customerId, customerName, onJobs }: { customer
             </div>
           )}
           <button className="btn block" style={{ marginTop: 10 }} disabled={busy} onClick={check}>{busy ? "Checking…" : "🔄 Check it now"}</button>
+          {src.jobs_tab && <button className="link" disabled={busy} onClick={() => setup(src)}>Add the phone columns</button>}
           <button className="link" onClick={() => unlink(src)}>Stop reading it</button>
         </div>
       ) : !open ? (

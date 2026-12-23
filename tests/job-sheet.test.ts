@@ -5,9 +5,10 @@ import { JOB_COLUMNS, jobDay, jobStatus, matchRows, packFields, planWrites, read
 const TODAY = "2026-12-23";
 type V = string | number;
 const cell = (v: V, struck = false) => ({ formattedValue: String(v), effectiveValue: typeof v === "number" ? { numberValue: v } : {}, effectiveFormat: { textFormat: { strikethrough: struck } } });
-const book = (rows: V[][], struck: number[] = []) => ({ sheets: [
+const OLD = JOB_COLUMNS.filter((c) => !c.includes("Phone")); // tabs made before the phone columns must keep working
+const book = (rows: V[][], struck: number[] = [], head: readonly string[] = OLD) => ({ sheets: [
   { properties: { sheetId: 1, title: "Old jobs" }, data: [{ rowData: [{ values: [cell("52 Bakertown"), cell("P")] }] }] },
-  { properties: { sheetId: 5, title: "Jobs" }, data: [{ rowData: [{ values: JOB_COLUMNS.map((c) => cell(c)) }, ...rows.map((r, i) => ({ values: r.map((v) => cell(v, struck.includes(i))) }))] }] },
+  { properties: { sheetId: 5, title: "Jobs" }, data: [{ rowData: [{ values: head.map((c) => cell(c)) }, ...rows.map((r, i) => ({ values: r.map((v) => cell(v, struck.includes(i))) }))] }] },
 ] });
 const row = (id = "", status = "", over: Partial<Record<number, V>> = {}): V[] => {
   const r: V[] = ["12/24/2026", "Horowitz", "12 Quickway, Monroe", "Tversky", "1234 47th St, Brooklyn", "2 boxes", "$35", "ring bell", id, status];
@@ -20,7 +21,7 @@ const job = (over: Partial<JobState> = {}): JobState => ({ delivery_status: "upc
 test("jobs tab: columns are read by heading, other tabs are ignored", () => {
   const rows = read([row(), ["", "", "", "", "", "", "", "", "", ""], ["12/25/2026"], row("SE-ABC234")]);
   assert.equal(rows.length, 2);
-  assert.deepEqual(rows[0].fields, { date: "2026-12-24", pickupName: "Horowitz", pickupAddress: "12 Quickway, Monroe", dropoffName: "Tversky", dropoffAddress: "1234 47th St, Brooklyn", items: "2 boxes", price: "$35", notes: "ring bell" });
+  assert.deepEqual(rows[0].fields, { date: "2026-12-24", pickupName: "Horowitz", pickupAddress: "12 Quickway, Monroe", dropoffName: "Tversky", dropoffAddress: "1234 47th St, Brooklyn", items: "2 boxes", price: "$35", notes: "ring bell", dropoffPhone: "", pickupPhone: "" });
   assert.equal(rows[1].id, "SE-ABC234");
   assert.equal(rows[1].row, 4);
   assert.equal(readJobRows({ sheets: [book([]).sheets[0]] }), null);
@@ -91,10 +92,12 @@ test("customer template: same columns as the app, starts empty, and its How to t
   const asBook = () => ({ sheets: wb.SheetNames.map((title, sheetId) => ({ properties: { sheetId, title }, data: [{ rowData: (XLSX.utils.sheet_to_json(wb.Sheets[title], { header: 1, defval: "" }) as V[][]).map((r) => ({ values: r.map((v) => cell(v)) })) }] })) });
   assert.deepEqual((XLSX.utils.sheet_to_json(wb.Sheets.Jobs, { header: 1 }) as V[][])[0], [...JOB_COLUMNS]);
   assert.deepEqual(readJobRows(asBook()), []);
-  XLSX.utils.sheet_add_aoa(wb.Sheets.Jobs, [row()], { origin: "A2" });
+  XLSX.utils.sheet_add_aoa(wb.Sheets.Jobs, [[...row().slice(0, 3), "", ...row().slice(3, 5), "845-555-1234", ...row().slice(5)]], { origin: "A2" });
   const rows = readJobRows(asBook())!;
   assert.equal(rows.length, 1);
   assert.equal(rowProblem(rows[0].fields, TODAY), null);
+  assert.equal(rows[0].fields.dropoffPhone, "845-555-1234");
+  assert.equal(rows[0].fields.items, "2 boxes");
 });
 
 test("invite message uses the make-a-copy link", () => {
@@ -115,4 +118,30 @@ test("cross out by stop: pickup columns at pickup, drop-off columns at delivery"
   assert.deepEqual(cross(job({ delivery_status: "delivered", stops: stops("pending", "done") })), [[[3, 4], true]]); // pickup never marked
   // a whole row crossed out before goes back to only what was done
   assert.deepEqual(cross(job({ delivery_status: "picked_up", stops: stops("done", "pending") }), read([row("SE-AAAAAA")], [0])), [[[0, 3, 4, 5, 6, 7], false]]);
+});
+
+import { phoneColumnRequests } from "../lib/jobSheet.ts";
+import { phoneInNote } from "../lib/phone.ts";
+
+test("phone column: read, checked, and added to older tabs without making old rows look changed", () => {
+  const withPhone = (drop: string, pick: string) => { const r = row("SE-AAAAAA"); r.splice(5, 0, drop); r.splice(3, 0, pick); return r; };
+  const readNew = (drop: string, pick = "") => readJobRows(book([withPhone(drop, pick)], [], JOB_COLUMNS))![0];
+  const both = readNew("845-555-1234", "718-555-0000").fields;
+  assert.deepEqual([both.dropoffPhone, both.pickupPhone, both.dropoffName, both.items], ["845-555-1234", "718-555-0000", "Tversky", "2 boxes"]);
+  assert.equal((matchRows([readNew("", "718-555-0000")], new Map([["SE-AAAAAA", packFields(readNew("").fields)]]))[0] as any).changed, true);
+  assert.equal(rowProblem(readNew("555-1234").fields, TODAY), "drop-off phone isn't complete");
+  const saved = JSON.stringify(["2026-12-24", "Horowitz", "12 Quickway, Monroe", "Tversky", "1234 47th St, Brooklyn", "2 boxes", "$35", "ring bell"]); // as saved before
+  assert.equal((matchRows([readNew("")], new Map([["SE-AAAAAA", saved]]))[0] as any).changed, false);
+  assert.equal((matchRows([readNew("845-555-1234")], new Map([["SE-AAAAAA", saved]]))[0] as any).changed, true);
+  const add = phoneColumnRequests(book([row()]));
+  // apply them to the old headings: each phone lands right after its address
+  const heads = [...OLD] as string[];
+  for (const q of add) {
+    if (q.insertDimension) heads.splice(q.insertDimension.range.startIndex, 0, "");
+    if (q.updateCells) heads[q.updateCells.range.startColumnIndex] = q.updateCells.rows[0].values[0].userEnteredValue.stringValue;
+  }
+  assert.deepEqual(heads, [...JOB_COLUMNS]);
+  assert.deepEqual(phoneColumnRequests(book([], [], JOB_COLUMNS)), []);
+  assert.equal(phoneInNote("Name: Tversky · Phone: (845) 555-1234 · Ring bell 2"), "(845) 555-1234");
+  assert.equal(phoneInNote("Ring bell 2"), null);
 });

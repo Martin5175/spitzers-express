@@ -12,6 +12,7 @@ import { AREAS } from "@/lib/areas";
 import { mapsLinks } from "@/lib/maps";
 import { addDays, niceDate, todayISO } from "@/lib/dates";
 import { money } from "@/lib/money";
+import { phoneInNote } from "@/lib/phone";
 
 type Row = Stop & { job: JobFull };
 
@@ -313,7 +314,7 @@ function Today() {
             </div>
             {g.stops.map((r, i) => {
               const who = name(r.contact_id) || name(r.job.customer_id);
-              const tel = phone(r.contact_id) || phone(r.job.customer_id);
+              const tel = phoneInNote(r.instructions) || phone(r.contact_id) || phone(r.job.customer_id);
               const pickupPending = r.kind === "dropoff" && r.job.stops.some((s) => s.kind === "pickup" && s.status === "pending");
               return (
                 <div key={r.id} className="card" style={{ marginTop: 8 }}>
