@@ -7,6 +7,7 @@ import PaymentSheet from "@/components/PaymentSheet";
 import InvoiceSheet from "@/components/InvoiceSheet";
 import ContactPicker from "@/components/ContactPicker";
 import DocLink from "@/components/DocLink";
+import SourceTag from "@/components/SourceTag";
 import { sb } from "@/lib/supabase-browser";
 import { customerHistory, loadContacts, loadJobs, openJobsFor, loadAddresses } from "@/lib/data";
 import type { Address, Contact, JobFull } from "@/lib/types";
@@ -212,7 +213,7 @@ export default function CustomerPage() {
       {jobs.map((j) => (
         <Link key={j.id} href={`/job/${j.id}`} className="list-item">
           <div className="grow">
-            <div style={{ fontWeight: 700 }}>{niceDate(j.job_date)}{j.delivery_status === "cancelled" ? " · cancelled" : ""}</div>
+            <div style={{ fontWeight: 700 }}>{niceDate(j.job_date)}{j.delivery_status === "cancelled" ? " · cancelled" : ""} <SourceTag job={j} /></div>
             <div className="muted small">{j.stops.map((s) => s.address_text).filter(Boolean).join(" → ") || j.description || "—"}</div>
           </div>
           <div className="right">

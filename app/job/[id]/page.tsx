@@ -7,6 +7,7 @@ import PhotoButton from "@/components/PhotoButton";
 import DeliverButton from "@/components/DeliverButton";
 import PaymentSheet from "@/components/PaymentSheet";
 import EditPaymentSheet from "@/components/EditPaymentSheet";
+import SourceTag from "@/components/SourceTag";
 import { sb } from "@/lib/supabase-browser";
 import { confirmSheetMark, draftPatternKey, loadBoxes, loadContacts, loadJobs, photoUrls, savePreferredPrice, setStopDone, textDelivered, textPhoto, type BoxInfo } from "@/lib/data";
 import { missingNumbers, numberRanges, prettyBoxId } from "@/lib/shipments-core";
@@ -143,7 +144,7 @@ export default function JobPage() {
         <span className={"tag " + dsc}>{ds}</span>
         <span className={"tag " + psc}>{ps}</span>
         {job.invoice_requested && <span className="tag grey">{job.invoice_id ? "Invoiced" : "Invoice wanted"}</span>}
-        {job.source === "gdoc" && <span className="tag grey">📄 From Google Doc</span>}
+        {job.source === "gdoc" && <SourceTag job={job} />}
         {job.source === "whatsapp" && <span className="tag grey">💬 From WhatsApp</span>}
         {job.source === "api" && <span className="tag grey">🔗 Booked by {cust?.name || "Gemsli"}</span>}
         <span className="muted small" style={{ marginLeft: "auto" }}>{niceDate(job.job_date)}</span>

@@ -125,7 +125,7 @@ export default function DocLink({ customerId, customerName, onJobs }: { customer
           {src.jobs_tab && (
             <label className="row" style={{ cursor: "pointer", marginTop: 10 }}>
               <input type="checkbox" checked={byStop} disabled={busy} onChange={toggleByStop} style={{ width: 26, height: 26, flexShrink: 0 }} />
-              <span className="grow">Cross out pickup and drop-off separately<span className="muted small" style={{ display: "block" }}>{byStop ? "Pickup is crossed out when picked up, drop-off when delivered." : "Now: the whole row is crossed out when delivered."}</span></span>
+              <span className="grow">Cross out pickup and drop-off separately<span className="muted small" style={{ display: "block" }}>{byStop ? "Pickup is crossed out when picked up, drop-off when delivered. The app doesn't text for these jobs, because the customer's own system does." : "Now: the whole row is crossed out when delivered, and the app texts as usual."}</span></span>
             </label>
           )}
           {problems.length > 0 && <div className="note warn small" style={{ marginTop: 8 }}><b>Not made into jobs yet:</b>{problems.map((p) => <div key={p}>{p}</div>)}</div>}
